@@ -29,13 +29,18 @@ services:
       SHUTTERSEEK_COOKIE_SECURE: "true"
       # Only the host-loopback edge may supply X-Forwarded-* headers.
       SHUTTERSEEK_TRUSTED_PROXIES: ${SHUTTERSEEK_TRUSTED_PROXIES:-127.0.0.1}
-      # Creation workspace and text embedding sidecar
+      # Creation workspace and text embedding (cloud API primary; local sidecar optional)
       SHUTTERSEEK_CREATIONS_ENABLED: ${SHUTTERSEEK_CREATIONS_ENABLED:-false}
       SHUTTERSEEK_AGENT_ADDRESS: agent:50051
       SHUTTERSEEK_CREATIONS_RPC_LISTEN: 0.0.0.0:8081
+      SHUTTERSEEK_LOCAL_EMBED_ENABLED: ${SHUTTERSEEK_LOCAL_EMBED_ENABLED:-false}
       SHUTTERSEEK_EMBED_URL: ${SHUTTERSEEK_EMBED_URL:-http://embedding:8000}
-      SHUTTERSEEK_EMBED_TOKEN: ${EMBED_TOKEN}
+      SHUTTERSEEK_EMBED_TOKEN: ${EMBED_TOKEN:-}
       SHUTTERSEEK_EMBED_TIMEOUT_MS: ${SHUTTERSEEK_EMBED_TIMEOUT_MS:-10000}
+      SHUTTERSEEK_CLOUD_EMBED_URL: ${SHUTTERSEEK_CLOUD_EMBED_URL:-}
+      SHUTTERSEEK_CLOUD_EMBED_KEY: ${SHUTTERSEEK_CLOUD_EMBED_KEY:-}
+      SHUTTERSEEK_CLOUD_EMBED_MODEL: ${SHUTTERSEEK_CLOUD_EMBED_MODEL:-BAAI/bge-m3}
+      SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS: ${SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS:-5000}
     healthcheck:
       test:
         - CMD-SHELL
@@ -51,6 +56,7 @@ services:
   embedding:
     image: ${IMAGE_REGISTRY:-ghcr.io/saikewei}/shutterseek-embedding:${IMAGE_TAG:-latest}
     container_name: shutterseek-embedding
+    profiles: ["local-embed"]
     restart: unless-stopped
     volumes:
       - /volume1/docker/ShutterSeek/models:/models:ro

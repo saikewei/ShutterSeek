@@ -94,12 +94,36 @@ func main() {
 	})
 	uploadSvc.Start()
 	photoSvc := service.NewPhotoService(gormDB, cache, albumSvc)
-	// The stats service pings the sidecar's health endpoint, which the caching
-	// wrapper does not expose, so it gets the raw HTTP embedder.
-	httpEmbedder := service.NewHTTPEmbedder(cfg.Embed.URL, cfg.Embed.Timeout(), cfg.Embed.Token)
-	embedder := service.NewCachedEmbedder(httpEmbedder, rdb)
+	// The stats service pings the embedder health probe, which the caching
+	// wrapper does not expose, so it receives the underlying embedder.
+	var rawEmbedder service.Embedder
+	var localEmbedder service.Embedder
+	if cfg.Embed.UseLocal() {
+		localEmbedder = service.NewHTTPEmbedder(cfg.Embed.URL, cfg.Embed.Timeout(), cfg.Embed.Token)
+	}
+	if cfg.Embed.CloudEnabled() {
+		cloudEmbedder := service.NewOpenAIEmbedder(
+			cfg.Embed.CloudURL,
+			cfg.Embed.CloudKey,
+			cfg.Embed.CloudModel,
+			cfg.Embed.CloudTimeout(),
+		)
+		if localEmbedder != nil {
+			rawEmbedder = service.NewFallbackEmbedder(cloudEmbedder, localEmbedder)
+			log.Printf("✓ Embedding: cloud (%s) with local fallback", cfg.Embed.CloudModel)
+		} else {
+			rawEmbedder = cloudEmbedder
+			log.Printf("✓ Embedding: cloud-only (%s)", cfg.Embed.CloudModel)
+		}
+	} else if localEmbedder != nil {
+		rawEmbedder = localEmbedder
+		log.Printf("✓ Embedding: local sidecar (%s)", cfg.Embed.URL)
+	} else {
+		log.Printf("⚠ Embedding disabled (no cloud or local embedder configured)")
+	}
+	embedder := service.NewCachedEmbedder(rawEmbedder, rdb)
 	searchSvc := service.NewSearchService(gormDB, embedder, cfg.Embed.MaxText)
-	statsSvc := service.NewStatsService(gormDB, pool, rdb, httpEmbedder)
+	statsSvc := service.NewStatsService(gormDB, pool, rdb, rawEmbedder)
 	h := &handler.Handler{
 		Pool: pool, Redis: rdb, DB: gormDB,
 		OrigSvc: origSvc, AlbumSvc: albumSvc, AuthSvc: authSvc,

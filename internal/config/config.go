@@ -22,14 +22,44 @@ type Config struct {
 }
 
 type EmbedConfig struct {
-	URL       string `yaml:"url"`
-	TimeoutMS int    `yaml:"timeout_ms"`
-	MaxText   int    `yaml:"max_text"`
-	Token     string `yaml:"-"`
+	URL            string `yaml:"url"`
+	TimeoutMS      int    `yaml:"timeout_ms"`
+	MaxText        int    `yaml:"max_text"`
+	Token          string `yaml:"-"`
+	LocalEnabled   *bool  `yaml:"local_enabled"`
+	CloudURL       string `yaml:"cloud_url"`
+	CloudKey       string `yaml:"-"`
+	CloudModel     string `yaml:"cloud_model"`
+	CloudTimeoutMS int    `yaml:"cloud_timeout_ms"`
 }
 
 func (e EmbedConfig) Timeout() time.Duration {
 	return time.Duration(e.TimeoutMS) * time.Millisecond
+}
+
+func (e EmbedConfig) CloudTimeout() time.Duration {
+	if e.CloudTimeoutMS <= 0 {
+		return 5 * time.Second
+	}
+	return time.Duration(e.CloudTimeoutMS) * time.Millisecond
+}
+
+func (e EmbedConfig) CloudEnabled() bool {
+	return strings.TrimSpace(e.CloudURL) != "" && strings.TrimSpace(e.CloudKey) != ""
+}
+
+// UseLocal reports whether the local ONNX sidecar should be wired.
+// When cloud embedding is configured, local sidecar defaults to disabled unless
+// SHUTTERSEEK_LOCAL_EMBED_ENABLED=true is explicitly set.
+func (e EmbedConfig) UseLocal() bool {
+	u := strings.ToLower(strings.TrimSpace(e.URL))
+	if u == "" || u == "none" || u == "disabled" {
+		return false
+	}
+	if e.LocalEnabled != nil {
+		return *e.LocalEnabled
+	}
+	return !e.CloudEnabled()
 }
 
 type ServerConfig struct {
@@ -92,7 +122,13 @@ func Load(path string) (*Config, error) {
 			OutputDir: "/thumbnails/.thumbnails_1080",
 			PhotosDir: "/photos",
 		},
-		Embed: EmbedConfig{URL: "http://127.0.0.1:8000", TimeoutMS: 10000, MaxText: 200},
+		Embed: EmbedConfig{
+			URL:            "http://127.0.0.1:8000",
+			TimeoutMS:      10000,
+			MaxText:        200,
+			CloudModel:     "BAAI/bge-m3",
+			CloudTimeoutMS: 5000,
+		},
 		Upload: UploadConfig{
 			UploadDir: "/photos_uploads",
 			// 重活（exiftool/cwebp）进程级闸门：NAS 4 核且与其他服务共享
@@ -174,6 +210,24 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("SHUTTERSEEK_EMBED_TOKEN"); v != "" {
 		cfg.Embed.Token = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("SHUTTERSEEK_LOCAL_EMBED_ENABLED"))); v != "" {
+		enabled := v == "true" || v == "1" || v == "yes"
+		cfg.Embed.LocalEnabled = &enabled
+	}
+	if v := os.Getenv("SHUTTERSEEK_CLOUD_EMBED_URL"); v != "" {
+		cfg.Embed.CloudURL = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("SHUTTERSEEK_CLOUD_EMBED_KEY"); v != "" {
+		cfg.Embed.CloudKey = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("SHUTTERSEEK_CLOUD_EMBED_MODEL"); v != "" {
+		cfg.Embed.CloudModel = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Embed.CloudTimeoutMS = n
+		}
 	}
 	if v := os.Getenv("SHUTTERSEEK_UPLOAD_DIR"); v != "" {
 		cfg.Upload.UploadDir = v

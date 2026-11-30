@@ -32,7 +32,7 @@ var (
 
 const (
 	qvecCachePrefix = "cache:qvec:v1:"
-	qvecCacheTTL    = 7 * 24 * time.Hour
+	qvecCacheTTL    = 30 * 24 * time.Hour
 
 	defaultSearchLimit      = 100
 	maxSearchLimit          = 200
@@ -141,11 +141,15 @@ func NewCachedEmbedder(inner Embedder, redis *goredis.Client) *CachedEmbedder {
 }
 
 func queryCacheKey(q string) string {
-	sum := sha1.Sum([]byte(strings.ToLower(strings.TrimSpace(q))))
+	normalized := strings.Join(strings.Fields(strings.ToLower(q)), " ")
+	sum := sha1.Sum([]byte(normalized))
 	return qvecCachePrefix + hex.EncodeToString(sum[:])
 }
 
 func (c *CachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if c.inner == nil {
+		return nil, ErrEmbedUnavailable
+	}
 	key := queryCacheKey(text)
 	if c.redis != nil {
 		if raw, err := c.redis.Get(ctx, key).Bytes(); err == nil {
