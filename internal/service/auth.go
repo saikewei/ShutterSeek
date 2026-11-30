@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -33,15 +35,93 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+const defaultUserRevokeCacheTTL = 30 * time.Second
+
+type userRevokeEntry struct {
+	updatedAt time.Time
+	expiresAt time.Time
+}
+
 // AuthService handles authentication and invite codes.
 type AuthService struct {
 	DB        *gorm.DB
 	JWTSecret []byte
+
+	userCacheTTL time.Duration
+	userMu       sync.RWMutex
+	userCache    map[int64]userRevokeEntry
+	userFlight   flightGroup[time.Time]
 }
 
 // NewAuthService creates a new AuthService.
 func NewAuthService(db *gorm.DB, secret string) *AuthService {
-	return &AuthService{DB: db, JWTSecret: []byte(secret)}
+	return &AuthService{
+		DB:           db,
+		JWTSecret:    []byte(secret),
+		userCacheTTL: defaultUserRevokeCacheTTL,
+		userCache:    make(map[int64]userRevokeEntry),
+	}
+}
+
+// SetUserCacheTTL configures the in-process users.updated_at cache TTL.
+// Setting a non-positive duration disables the cache.
+func (s *AuthService) SetUserCacheTTL(ttl time.Duration) {
+	s.userMu.Lock()
+	s.userCacheTTL = ttl
+	s.userCache = make(map[int64]userRevokeEntry)
+	s.userMu.Unlock()
+}
+
+// InvalidateUser immediately evicts cached revocation metadata for a user.
+func (s *AuthService) InvalidateUser(userID int64) {
+	s.userMu.Lock()
+	delete(s.userCache, userID)
+	s.userMu.Unlock()
+}
+
+func (s *AuthService) getUserUpdatedAt(userID int64) (time.Time, error) {
+	s.userMu.RLock()
+	ttl := s.userCacheTTL
+	if ttl > 0 && s.userCache != nil {
+		if entry, ok := s.userCache[userID]; ok && time.Now().Before(entry.expiresAt) {
+			s.userMu.RUnlock()
+			return entry.updatedAt, nil
+		}
+	}
+	s.userMu.RUnlock()
+
+	if ttl <= 0 {
+		var user model.User
+		if err := s.DB.Select("updated_at").First(&user, userID).Error; err != nil {
+			return time.Time{}, err
+		}
+		return user.UpdatedAt, nil
+	}
+
+	key := strconv.FormatInt(userID, 10)
+	return s.userFlight.Do(key, func() (time.Time, error) {
+		s.userMu.RLock()
+		if entry, ok := s.userCache[userID]; ok && time.Now().Before(entry.expiresAt) {
+			s.userMu.RUnlock()
+			return entry.updatedAt, nil
+		}
+		s.userMu.RUnlock()
+
+		var user model.User
+		if err := s.DB.Select("updated_at").First(&user, userID).Error; err != nil {
+			return time.Time{}, err
+		}
+		s.userMu.Lock()
+		if s.userCache == nil {
+			s.userCache = make(map[int64]userRevokeEntry)
+		}
+		s.userCache[userID] = userRevokeEntry{
+			updatedAt: user.UpdatedAt,
+			expiresAt: time.Now().Add(ttl),
+		}
+		s.userMu.Unlock()
+		return user.UpdatedAt, nil
+	})
 }
 
 // ── JWT ──────────────────────────────────────────────
@@ -86,11 +166,11 @@ func (s *AuthService) ValidateToken(tokenStr string) (*Claims, error) {
 	// wrongly revoked. A 1s tolerance covers that while still invalidating real
 	// revocations (password change / force-logout always crosses a second boundary).
 	const skewTolerance = time.Second
-	var user model.User
-	if err := s.DB.Select("updated_at").First(&user, claims.UserID).Error; err != nil {
+	updatedAt, err := s.getUserUpdatedAt(claims.UserID)
+	if err != nil {
 		return nil, err
 	}
-	if claims.IssuedAt.Time.Before(user.UpdatedAt.Add(-skewTolerance)) {
+	if claims.IssuedAt.Time.Before(updatedAt.Add(-skewTolerance)) {
 		return nil, ErrTokenRevoked
 	}
 	return claims, nil

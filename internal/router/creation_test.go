@@ -45,6 +45,10 @@ func TestAuthenticatedGuestCanReachCreationRoutesWithoutAdminPrivileges(t *testi
 		t.Fatal(err)
 	}
 	engine := Setup(&handler.Handler{AuthSvc: auth}, t.TempDir(), t.TempDir())
+	// The first request populates the in-process user revocation cache; the
+	// remaining requests for user 7 are served from cache without hitting DB.
+	mock.ExpectQuery(`SELECT "updated_at" FROM "users" WHERE "users"."id" = \$1`).
+		WithArgs(int64(7), 1).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now().Add(-time.Hour)))
 	for _, test := range []struct {
 		path   string
 		status int
@@ -55,8 +59,6 @@ func TestAuthenticatedGuestCanReachCreationRoutesWithoutAdminPrivileges(t *testi
 		{"/api/v1/creations/shared/share/preview", http.StatusServiceUnavailable},
 		{"/api/v1/admin/stats", http.StatusForbidden},
 	} {
-		mock.ExpectQuery(`SELECT "updated_at" FROM "users" WHERE "users"."id" = \$1`).
-			WithArgs(int64(7), 1).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now().Add(-time.Hour)))
 		request := httptest.NewRequest(http.MethodGet, test.path, nil)
 		request.AddCookie(&http.Cookie{Name: middleware.CookieName, Value: token})
 		response := httptest.NewRecorder()

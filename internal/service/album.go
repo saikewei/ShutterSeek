@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -26,6 +27,10 @@ var (
 type AlbumService struct {
 	DB    *gorm.DB
 	Cache *Cache
+
+	hookMu       sync.Mutex
+	onInvalidate []func()
+	listFlight   flightGroup[[]AlbumItem]
 }
 
 // NewAlbumService creates a new AlbumService.
@@ -33,14 +38,34 @@ func NewAlbumService(db *gorm.DB, cache *Cache) *AlbumService {
 	return &AlbumService{DB: db, Cache: cache}
 }
 
-// InvalidateCaches 清空相册相关缓存（列表/日期/首页/相册照片，所有角色作用域）。
+// RegisterInvalidateHook registers an in-process callback invoked whenever
+// album visibility or membership changes (e.g. to clear the public bitmap).
+func (s *AlbumService) RegisterInvalidateHook(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.hookMu.Lock()
+	s.onInvalidate = append(s.onInvalidate, fn)
+	s.hookMu.Unlock()
+}
+
+// InvalidateCaches clears all album-affected caches across roles and invokes
+// registered in-process hooks synchronously so visibility revocations take
+// effect immediately.
 func (s *AlbumService) InvalidateCaches() {
-	if s.Cache == nil {
+	if s != nil {
+		s.hookMu.Lock()
+		hooks := append([]func(){}, s.onInvalidate...)
+		s.hookMu.Unlock()
+		for _, fn := range hooks {
+			fn()
+		}
+	}
+	if s == nil || s.Cache == nil {
 		return
 	}
 	s.Cache.DelPatterns("cache:albums*", "cache:photo_dates*", "cache:album_dates*",
 		"cache:first_page*", "cache:album_photos*",
-		// 切换 is_public 会改变 guest 的可见总数，总数键必须一起清
 		KeyTotalPhotos+"*")
 }
 
@@ -82,7 +107,8 @@ func (s *AlbumService) AlbumDates(ctx context.Context, role string, id int64) ([
 	return rows, nil
 }
 
-// ListAlbums 返回相册列表（guest 只见公开），含角色作用域缓存。
+// ListAlbums returns albums visible to role, backed by role-scoped Redis cache
+// and singleflight coalescing on misses.
 func (s *AlbumService) ListAlbums(ctx context.Context, role string) ([]AlbumItem, error) {
 	roleScope := ""
 	if role == "guest" {
@@ -93,25 +119,33 @@ func (s *AlbumService) ListAlbums(ctx context.Context, role string) ([]AlbumItem
 	if s.Cache != nil && s.Cache.GetJSON(cacheKey, &items) {
 		return items, nil
 	}
-	var (
-		svcItems []AlbumItem
-		err      error
-	)
-	if role == "guest" {
-		svcItems, err = s.listAlbums("is_public = true")
-	} else {
-		svcItems, err = s.listAlbums("")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if s.Cache != nil {
-		s.Cache.SetJSON(cacheKey, svcItems, TTLAlbums)
-	}
-	return svcItems, nil
+	return s.listFlight.Do(cacheKey, func() ([]AlbumItem, error) {
+		var cached []AlbumItem
+		if s.Cache != nil && s.Cache.GetJSON(cacheKey, &cached) {
+			return cached, nil
+		}
+		var (
+			svcItems []AlbumItem
+			err      error
+		)
+		if role == "guest" {
+			svcItems, err = s.listAlbums("is_public = true")
+		} else {
+			svcItems, err = s.listAlbums("")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s.Cache != nil {
+			s.Cache.SetJSON(cacheKey, svcItems, TTLAlbums)
+		}
+		return svcItems, nil
+	})
 }
 
-// ListAlbumPhotosPage 带缓存与 guest 守卫的相册照片分页。
+// ListAlbumPhotosPage returns a page of album photos with guest visibility
+// enforcement and first-page caching (only when neither cursor nor month jump
+// is set).
 func (s *AlbumService) ListAlbumPhotosPage(ctx context.Context, role string, albumID int64, limit int, cursor, month string) (*AlbumPhotoPage, error) {
 	if role == "guest" {
 		exists, public, err := s.GetAlbumVisibility(albumID)
@@ -130,7 +164,7 @@ func (s *AlbumService) ListAlbumPhotosPage(ctx context.Context, role string, alb
 		afterTime, afterID, _ = parseCursor(cursor)
 	}
 	cacheKey := ""
-	if !hasCursor {
+	if !hasCursor && month == "" {
 		roleScope := ""
 		if role == "guest" {
 			roleScope = "guest:"
@@ -151,7 +185,7 @@ func (s *AlbumService) ListAlbumPhotosPage(ctx context.Context, role string, alb
 	}
 	if cacheKey != "" && s.Cache != nil {
 		if data, err := json.Marshal(page); err == nil {
-			s.Cache.Redis.Set(ctx, cacheKey, data, TTLFirstPage)
+			s.Cache.SetBytes(cacheKey, data, TTLFirstPage)
 		}
 	}
 	return page, nil
@@ -187,24 +221,80 @@ func (s *AlbumService) listAlbums(where string) ([]AlbumItem, error) {
 	if err := q.Find(&albums).Error; err != nil {
 		return nil, err
 	}
+	if len(albums) == 0 {
+		return []AlbumItem{}, nil
+	}
+
+	albumIDs := make([]int64, len(albums))
+	needFallbackCover := make([]int64, 0)
+	for i, a := range albums {
+		albumIDs[i] = a.ID
+		if a.CoverPhotoID == nil {
+			needFallbackCover = append(needFallbackCover, a.ID)
+		}
+	}
+
+	// Batch photo counts in one query instead of N per-album COUNT queries.
+	type countRow struct {
+		AlbumID int64 `gorm:"column:album_id"`
+		Cnt     int64 `gorm:"column:cnt"`
+	}
+	var countRows []countRow
+	_ = s.DB.Raw(
+		"SELECT album_id, COUNT(*) AS cnt FROM album_photos WHERE album_id IN ? GROUP BY album_id",
+		albumIDs,
+	).Scan(&countRows).Error
+	counts := make(map[int64]int64, len(countRows))
+	for _, r := range countRows {
+		counts[r.AlbumID] = r.Cnt
+	}
+
+	// Batch fallback covers via LATERAL LIMIT 1 index seeks (one SQL roundtrip,
+	// avoids scanning all album_photos rows like DISTINCT ON).
+	fallbackCovers := make(map[int64]int64, len(needFallbackCover))
+	if len(needFallbackCover) > 0 {
+		type coverRow struct {
+			AlbumID int64 `gorm:"column:album_id"`
+			PhotoID int64 `gorm:"column:photo_id"`
+		}
+		var coverRows []coverRow
+		_ = s.DB.Raw(
+			`SELECT a.id AS album_id, c.photo_id
+			 FROM albums a
+			 CROSS JOIN LATERAL (
+			   SELECT photo_id
+			   FROM album_photos
+			   WHERE album_id = a.id
+			   ORDER BY sort_order
+			   LIMIT 1
+			 ) c
+			 WHERE a.id IN ?`,
+			needFallbackCover,
+		).Scan(&coverRows).Error
+		for _, r := range coverRows {
+			fallbackCovers[r.AlbumID] = r.PhotoID
+		}
+	}
 
 	items := make([]AlbumItem, len(albums))
 	for i, a := range albums {
+		var coverURL string
+		if a.CoverPhotoID != nil {
+			coverURL = ThumbnailURL(*a.CoverPhotoID)
+		} else if pid, ok := fallbackCovers[a.ID]; ok {
+			coverURL = ThumbnailURL(pid)
+		}
 		items[i] = AlbumItem{
 			ID:          a.ID,
 			Title:       a.Title,
 			Description: a.Description,
+			CoverURL:    coverURL,
+			PhotoCount:  counts[a.ID],
 			SortOrder:   a.SortOrder,
 			IsPublic:    a.IsPublic,
 			CreatedAt:   a.CreatedAt,
 			UpdatedAt:   a.UpdatedAt,
 		}
-
-		var count int64
-		s.DB.Model(&model.AlbumPhoto{}).Where("album_id = ?", a.ID).Count(&count)
-		items[i].PhotoCount = count
-
-		items[i].CoverURL = s.coverURL(a.ID, a.CoverPhotoID)
 	}
 	return items, nil
 }

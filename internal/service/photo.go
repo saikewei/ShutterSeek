@@ -21,13 +21,33 @@ type PhotoService struct {
 	DB       *gorm.DB
 	Cache    *Cache
 	AlbumSvc *AlbumService
+
+	publicCache *publicPhotoCache
+	datesFlight flightGroup[[]DateCount]
 }
 
 func NewPhotoService(db *gorm.DB, cache *Cache, albumSvc *AlbumService) *PhotoService {
-	return &PhotoService{DB: db, Cache: cache, AlbumSvc: albumSvc}
+	ps := &PhotoService{
+		DB:          db,
+		Cache:       cache,
+		AlbumSvc:    albumSvc,
+		publicCache: newPublicPhotoCache(defaultPublicBitmapTTL),
+	}
+	if albumSvc != nil {
+		albumSvc.RegisterInvalidateHook(ps.InvalidatePublicCache)
+	}
+	return ps
 }
 
-// PhotoDates 返回日期分布（含 Redis 缓存与 guest 作用域），SQL 与重构前逐字一致。
+// InvalidatePublicCache immediately clears the in-process public photo bitset.
+func (s *PhotoService) InvalidatePublicCache() {
+	if s != nil && s.publicCache != nil {
+		s.publicCache.Invalidate()
+	}
+}
+
+// PhotoDates returns date distribution with role-scoped Redis cache and
+// singleflight coalescing on cold misses.
 func (s *PhotoService) PhotoDates(ctx context.Context, role string, albumID int64) ([]DateCount, error) {
 	roleScope := ""
 	if role == "guest" {
@@ -43,31 +63,39 @@ func (s *PhotoService) PhotoDates(ctx context.Context, role string, albumID int6
 		return rows, nil
 	}
 
-	query := "SELECT to_char(p.taken_at, 'YYYY-MM-DD') AS date, COUNT(*) AS count FROM photos p"
-	args := []interface{}{}
+	return s.datesFlight.Do(cacheKey, func() ([]DateCount, error) {
+		var cached []DateCount
+		if s.Cache != nil && s.Cache.GetJSON(cacheKey, &cached) {
+			return cached, nil
+		}
 
-	if albumID > 0 {
-		query += " JOIN album_photos ap ON ap.photo_id = p.id WHERE ap.album_id = ? AND p.taken_at IS NOT NULL"
-		args = append(args, albumID)
-	} else {
-		query += " WHERE p.taken_at IS NOT NULL"
-	}
+		query := "SELECT to_char(p.taken_at, 'YYYY-MM-DD') AS date, COUNT(*) AS count FROM photos p"
+		args := []interface{}{}
 
-	if role == "guest" {
-		query += " AND p.id IN (SELECT ap.photo_id FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE a.is_public = true)"
-	}
-	query += " GROUP BY date ORDER BY date DESC"
+		if albumID > 0 {
+			query += " JOIN album_photos ap ON ap.photo_id = p.id WHERE ap.album_id = ? AND p.taken_at IS NOT NULL"
+			args = append(args, albumID)
+		} else {
+			query += " WHERE p.taken_at IS NOT NULL"
+		}
 
-	if err := s.DB.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	if rows == nil {
-		rows = []DateCount{}
-	}
-	if s.Cache != nil {
-		s.Cache.SetJSON(cacheKey, rows, TTLDates)
-	}
-	return rows, nil
+		if role == "guest" {
+			query += " AND p.id IN (SELECT ap.photo_id FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE a.is_public = true)"
+		}
+		query += " GROUP BY date ORDER BY date DESC"
+
+		var out []DateCount
+		if err := s.DB.WithContext(ctx).Raw(query, args...).Scan(&out).Error; err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = []DateCount{}
+		}
+		if s.Cache != nil {
+			s.Cache.SetJSON(cacheKey, out, TTLDates)
+		}
+		return out, nil
+	})
 }
 
 type PhotoListParams struct {
@@ -328,16 +356,14 @@ func (s *PhotoService) ListPhotos(ctx context.Context, p PhotoListParams) (*Phot
 
 	if cacheKey != "" && s.Cache != nil {
 		if data, err := json.Marshal(res); err == nil {
-			s.Cache.Redis.Set(ctx, cacheKey, data, TTLFirstPage)
+			s.Cache.SetBytes(cacheKey, data, TTLFirstPage)
 		}
 	}
 	return res, nil
 }
 
-// TotalPhotoCountCached 返回时间轴「可见集合」的总数：只统计有拍摄时间的照片
-// （列表查询本身就带 taken_at IS NOT NULL），guest 再限定到公开相册。
-// 缓存键按角色隔离——guest 用独立键，绝不与 admin 共享（历史 bug：两者共用
-// cache:total_photos，guest 会拿到 admin 视角的数字）。
+// TotalPhotoCountCached returns the visible timeline total count with
+// role-isolated Redis caching.
 func (s *PhotoService) TotalPhotoCountCached(ctx context.Context, role string) int64 {
 	key := KeyTotalPhotos
 	if role == "guest" {
@@ -355,7 +381,7 @@ func (s *PhotoService) TotalPhotoCountCached(ctx context.Context, role string) i
 	q = s.guestFilter(q, role)
 	q.Count(&count)
 	if s.Cache != nil {
-		s.Cache.Redis.Set(ctx, key, count, TTLTotal)
+		s.Cache.SetBytes(key, []byte(strconv.FormatInt(count, 10)), TTLTotal)
 	}
 	return count
 }
@@ -368,7 +394,18 @@ func (s *PhotoService) GetPhoto(ctx context.Context, id int64) (*model.Photo, er
 	return &p, nil
 }
 
+func (s *PhotoService) loadPublicPhotoIDs(ctx context.Context) ([]int64, error) {
+	var ids []int64
+	err := s.DB.WithContext(ctx).Raw(
+		"SELECT DISTINCT ap.photo_id FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE a.is_public = true",
+	).Scan(&ids).Error
+	return ids, err
+}
+
 func (s *PhotoService) PhotoInPublicAlbum(ctx context.Context, id int64) (bool, error) {
+	if s.publicCache != nil {
+		return s.publicCache.Contains(ctx, id, s.loadPublicPhotoIDs)
+	}
 	var count int64
 	err := s.DB.WithContext(ctx).Raw(
 		"SELECT COUNT(*) FROM album_photos ap JOIN albums a ON a.id = ap.album_id WHERE ap.photo_id = ? AND a.is_public = true",

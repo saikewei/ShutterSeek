@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -130,14 +132,21 @@ func (e *HTTPEmbedder) Ping(ctx context.Context) error {
 	return nil
 }
 
+const embedDim = 1024
+
 type CachedEmbedder struct {
-	inner Embedder
-	redis *goredis.Client
-	ttl   time.Duration
+	inner  Embedder
+	cache  *Cache
+	ttl    time.Duration
+	flight flightGroup[[]float32]
 }
 
 func NewCachedEmbedder(inner Embedder, redis *goredis.Client) *CachedEmbedder {
-	return &CachedEmbedder{inner: inner, redis: redis, ttl: qvecCacheTTL}
+	var cache *Cache
+	if redis != nil {
+		cache = &Cache{Redis: redis}
+	}
+	return &CachedEmbedder{inner: inner, cache: cache, ttl: qvecCacheTTL}
 }
 
 func queryCacheKey(q string) string {
@@ -146,29 +155,66 @@ func queryCacheKey(q string) string {
 	return qvecCachePrefix + hex.EncodeToString(sum[:])
 }
 
+// encodeVectorBinary packs a 1024-dim float32 vector into 4,096 little-endian
+// bytes (~2.8x smaller than JSON and zero JSON parsing overhead).
+func encodeVectorBinary(v []float32) []byte {
+	buf := make([]byte, len(v)*4)
+	for i, f := range v {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(f))
+	}
+	return buf
+}
+
+// decodeVectorCache decodes either the compact 4,096-byte binary format or
+// legacy JSON-encoded vectors already present in Redis.
+func decodeVectorCache(raw []byte) ([]float32, bool) {
+	if len(raw) == embedDim*4 {
+		v := make([]float32, embedDim)
+		for i := 0; i < embedDim; i++ {
+			v[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+		}
+		return v, true
+	}
+	if len(raw) > 0 && raw[0] == '[' {
+		var v []float32
+		if json.Unmarshal(raw, &v) == nil && len(v) == embedDim {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 func (c *CachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
 	if c.inner == nil {
 		return nil, ErrEmbedUnavailable
 	}
 	key := queryCacheKey(text)
-	if c.redis != nil {
-		if raw, err := c.redis.Get(ctx, key).Bytes(); err == nil {
-			var v []float32
-			if json.Unmarshal(raw, &v) == nil && len(v) == 1024 {
+	if c.cache != nil {
+		if raw, ok := c.cache.GetBytes(key); ok {
+			if v, valid := decodeVectorCache(raw); valid {
+				c.cache.Touch(key, c.ttl)
 				return v, nil
 			}
 		}
 	}
-	v, err := c.inner.Embed(ctx, text)
-	if err != nil {
-		return nil, err
-	}
-	if c.redis != nil {
-		if data, err := json.Marshal(v); err == nil {
-			c.redis.Set(ctx, key, data, c.ttl)
+	return c.flight.Do(key, func() ([]float32, error) {
+		if c.cache != nil {
+			if raw, ok := c.cache.GetBytes(key); ok {
+				if v, valid := decodeVectorCache(raw); valid {
+					c.cache.Touch(key, c.ttl)
+					return v, nil
+				}
+			}
 		}
-	}
-	return v, nil
+		v, err := c.inner.Embed(ctx, text)
+		if err != nil {
+			return nil, err
+		}
+		if c.cache != nil && len(v) == embedDim {
+			c.cache.SetBytes(key, encodeVectorBinary(v), c.ttl)
+		}
+		return v, nil
+	})
 }
 
 func formatVector(v []float32) string {
