@@ -9,8 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 func openAIEmbedJSON(t *testing.T, w http.ResponseWriter, vec []float32) {
@@ -177,5 +182,73 @@ func TestQueryCacheKeyNormalization(t *testing.T) {
 	}
 	if queryCacheKey("海边   日落") != queryCacheKey("海边 日落") {
 		t.Fatal("extra whitespace must normalize to the same cache key")
+	}
+}
+
+type blockingEmbedder struct {
+	vec   []float32
+	gate  chan struct{}
+	calls atomic.Int32
+}
+
+func (b *blockingEmbedder) Embed(context.Context, string) ([]float32, error) {
+	b.calls.Add(1)
+	<-b.gate
+	return b.vec, nil
+}
+
+func TestCachedEmbedderBinaryStorageLegacyCompatAndSingleflight(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	want := make([]float32, 1024)
+	for i := range want {
+		want[i] = float32(i-512) * 0.00125
+	}
+
+	// 1. Concurrent uncached requests coalesce into a single Embed call and store 4096-byte binary.
+	gate := make(chan struct{})
+	inner := &blockingEmbedder{vec: want, gate: gate}
+	ce := NewCachedEmbedder(inner, rdb)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := ce.Embed(context.Background(), "海边日落")
+			if err != nil || len(got) != 1024 || got[10] != want[10] {
+				t.Errorf("unexpected embed result: len=%d err=%v", len(got), err)
+			}
+		}()
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if inner.calls.Load() != 1 {
+		t.Fatalf("inner calls = %d, want 1", inner.calls.Load())
+	}
+	raw, err := mr.Get(queryCacheKey("海边日落"))
+	if err != nil {
+		t.Fatalf("expected cached key: %v", err)
+	}
+	if len(raw) != 4096 {
+		t.Fatalf("stored bytes = %d, want 4096 binary", len(raw))
+	}
+
+	// 2. Subsequent call hits binary cache without invoking inner embedder.
+	got, err := ce.Embed(context.Background(), "海边日落")
+	if err != nil || inner.calls.Load() != 1 || got[513] != want[513] {
+		t.Fatalf("binary hit failed: calls=%d err=%v", inner.calls.Load(), err)
+	}
+
+	// 3. Legacy JSON-encoded entry in Redis must still decode cleanly.
+	legacyJSON, _ := json.Marshal(want)
+	_ = mr.Set(queryCacheKey("legacy_query"), string(legacyJSON))
+	gotLegacy, err := ce.Embed(context.Background(), "legacy_query")
+	if err != nil || inner.calls.Load() != 1 || gotLegacy[100] != want[100] {
+		t.Fatalf("legacy JSON hit failed: calls=%d err=%v", inner.calls.Load(), err)
 	}
 }

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,11 +60,17 @@ type StatsService struct {
 	Pool    *pgxpool.Pool
 	Redis   *goredis.Client
 	Embed   Embedder
+	cache   *Cache
+	flight  flightGroup[StatsCounts]
 	started time.Time
 }
 
 func NewStatsService(db *gorm.DB, pool *pgxpool.Pool, rdb *goredis.Client, embed Embedder) *StatsService {
-	return &StatsService{DB: db, Pool: pool, Redis: rdb, Embed: embed, started: time.Now()}
+	var cache *Cache
+	if rdb != nil {
+		cache = &Cache{Redis: rdb}
+	}
+	return &StatsService{DB: db, Pool: pool, Redis: rdb, Embed: embed, cache: cache, started: time.Now()}
 }
 
 // Snapshot never fails: the console must still render when a dependency is
@@ -85,35 +90,38 @@ func (s *StatsService) Snapshot(ctx context.Context) Stats {
 // counts returns the cached counters, refilling them when the cache is cold or
 // absent. A nil database reports all zeros.
 func (s *StatsService) counts(ctx context.Context) StatsCounts {
-	if s.Redis != nil {
-		if data, err := s.Redis.Get(ctx, KeyAdminStats).Bytes(); err == nil {
+	if s.cache != nil {
+		var cached StatsCounts
+		if s.cache.GetJSON(KeyAdminStats, &cached) {
+			return cached
+		}
+	}
+
+	out, _ := s.flight.Do(KeyAdminStats, func() (StatsCounts, error) {
+		if s.cache != nil {
 			var cached StatsCounts
-			if json.Unmarshal(data, &cached) == nil {
-				return cached
+			if s.cache.GetJSON(KeyAdminStats, &cached) {
+				return cached, nil
 			}
 		}
-	}
-
-	var out StatsCounts
-	if s.DB != nil {
-		out.Photos = countRows(ctx, s.DB.Model(&model.Photo{}))
-		out.Embeddings = countRows(ctx, s.DB.Model(&model.PhotoEmbedding{}))
-		out.Albums = countRows(ctx, s.DB.Model(&model.Album{}))
-		out.PublicAlbums = countRows(ctx, s.DB.Model(&model.Album{}).Where("is_public = true"))
-		out.Users = countRows(ctx, s.DB.Model(&model.User{}))
-		out.Admins = countRows(ctx, s.DB.Model(&model.User{}).Where("role = ?", "admin"))
-		out.InvitesTotal = countRows(ctx, s.DB.Model(&model.InviteCode{}))
-		out.InvitesPending = countRows(ctx, s.DB.Model(&model.InviteCode{}).
-			Where("used_by IS NULL AND expires_at > now()"))
-		out.Logs = countRows(ctx, s.DB.Model(&model.UserLog{}))
-	}
-
-	if s.Redis != nil {
-		if data, err := json.Marshal(out); err == nil {
-			s.Redis.Set(ctx, KeyAdminStats, data, TTLAdminStats)
+		var c StatsCounts
+		if s.DB != nil {
+			c.Photos = countRows(ctx, s.DB.Model(&model.Photo{}))
+			c.Embeddings = countRows(ctx, s.DB.Model(&model.PhotoEmbedding{}))
+			c.Albums = countRows(ctx, s.DB.Model(&model.Album{}))
+			c.PublicAlbums = countRows(ctx, s.DB.Model(&model.Album{}).Where("is_public = true"))
+			c.Users = countRows(ctx, s.DB.Model(&model.User{}))
+			c.Admins = countRows(ctx, s.DB.Model(&model.User{}).Where("role = ?", "admin"))
+			c.InvitesTotal = countRows(ctx, s.DB.Model(&model.InviteCode{}))
+			c.InvitesPending = countRows(ctx, s.DB.Model(&model.InviteCode{}).
+				Where("used_by IS NULL AND expires_at > now()"))
+			c.Logs = countRows(ctx, s.DB.Model(&model.UserLog{}))
 		}
-	}
-
+		if s.cache != nil {
+			s.cache.SetJSON(KeyAdminStats, c, TTLAdminStats)
+		}
+		return c, nil
+	})
 	return out
 }
 
