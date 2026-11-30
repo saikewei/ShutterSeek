@@ -44,7 +44,7 @@ jobs:
             echo "Configure all four ACR inputs or leave all unset" >&2
             exit 1
           fi
-          docker compose --env-file /dev/null --profile creations config --quiet
+          docker compose --env-file /dev/null --profile creations --profile local-embed config --quiet
           sh -n scripts/deploy.sh
 
       - name: Set up Go

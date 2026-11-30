@@ -13,22 +13,39 @@ compose() {
 docker compose up --help | grep -q -- --wait-timeout || {
   echo "Docker Compose with health waiting is required" >&2; exit 1;
 }
-configuration=$(compose --profile creations config)
+configuration=$(compose --profile creations --profile local-embed config)
 enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_CREATIONS_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
 case "$enabled" in true|false) ;; *) echo "Cannot resolve production creation switch" >&2; exit 1;; esac
+local_embed=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_LOCAL_EMBED_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
+if [ -z "$local_embed" ]; then local_embed=false; fi
+case "$local_embed" in true|false) ;; *) echo "Cannot resolve production local embedding switch" >&2; exit 1;; esac
+profiles=""
+services="shutterseek"
+if [ "$local_embed" = true ]; then
+  profiles="local-embed"
+  services="$services embedding"
+fi
 if [ "$enabled" = true ]; then
   configured=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_CREATIONS_MODEL_KEY:" {value=$0; sub(/^[^:]*:[[:space:]]*/,"",value); gsub(/["\047]/,"",value); if (length(value)>0 && value!="null") print "yes"; exit}')
   [ "$configured" = yes ] || { echo "Production creation model configuration is missing" >&2; exit 1; }
-  export COMPOSE_PROFILES=creations
-  services="shutterseek embedding agent"
+  if [ -n "$profiles" ]; then
+    profiles="$profiles,creations"
+  else
+    profiles="creations"
+  fi
+  services="$services agent"
+fi
+if [ -n "$profiles" ]; then
+  export COMPOSE_PROFILES="$profiles"
 else
-  services="shutterseek embedding"
+  unset COMPOSE_PROFILES
 fi
 unset configuration
 compose config --quiet
-# Explicit services activate the Agent profile whenever the Go feature is enabled.
+# Explicit services activate optional profiles; --remove-orphans stops
+# previously running optional services (such as local embedding) when disabled.
 compose pull $services
-compose up --detach --wait --wait-timeout 240 $services
+compose up --detach --wait --wait-timeout 240 --remove-orphans $services
 compose ps
 if [ "$enabled" = true ]; then
   agent_logs=$(compose logs --no-color --since 5m agent)

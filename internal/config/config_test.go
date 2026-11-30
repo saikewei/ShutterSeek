@@ -45,13 +45,46 @@ func TestEmbedConfigFromEnv(t *testing.T) {
 	t.Setenv("SHUTTERSEEK_EMBED_TIMEOUT_MS", "5000")
 	t.Setenv("SHUTTERSEEK_EMBED_MAX_TEXT", "100")
 	t.Setenv("SHUTTERSEEK_EMBED_TOKEN", "tok123")
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_URL", "")
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_KEY", "")
+	t.Setenv("SHUTTERSEEK_LOCAL_EMBED_ENABLED", "")
 	cfg, err := Load(writeMinimalConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Embed.URL != "http://embedding:8000" || cfg.Embed.TimeoutMS != 5000 ||
-		cfg.Embed.MaxText != 100 || cfg.Embed.Token != "tok123" {
+		cfg.Embed.MaxText != 100 || cfg.Embed.Token != "tok123" || !cfg.Embed.UseLocal() {
 		t.Fatalf("unexpected embed config: %+v", cfg.Embed)
+	}
+}
+
+func TestCloudEmbedConfigDisablesLocalByDefault(t *testing.T) {
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_URL", "https://api.siliconflow.cn/v1/embeddings")
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_KEY", "sk-test")
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_MODEL", "")
+	t.Setenv("SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS", "4000")
+	t.Setenv("SHUTTERSEEK_LOCAL_EMBED_ENABLED", "")
+	cfg, err := Load(writeMinimalConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Embed.CloudEnabled() {
+		t.Fatal("expected CloudEnabled() == true")
+	}
+	if cfg.Embed.UseLocal() {
+		t.Fatal("expected UseLocal() == false when cloud is configured and local is not explicitly enabled")
+	}
+	if cfg.Embed.CloudModel != "BAAI/bge-m3" || cfg.Embed.CloudTimeout() != 4*time.Second {
+		t.Fatalf("unexpected cloud embed defaults: %+v", cfg.Embed)
+	}
+
+	t.Setenv("SHUTTERSEEK_LOCAL_EMBED_ENABLED", "true")
+	cfg2, err := Load(writeMinimalConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg2.Embed.UseLocal() {
+		t.Fatal("expected UseLocal() == true when explicitly enabled")
 	}
 }
 

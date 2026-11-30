@@ -12,7 +12,7 @@ REVISION = "a" * 40
 
 
 class DeploymentTests(unittest.TestCase):
-    def exercise(self, enabled=True, key=True, failure=False, logs=True):
+    def exercise(self, enabled=True, key=True, local_embed=False, failure=False, logs=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             release = root / "release"
@@ -26,11 +26,12 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ["FAKE_LOG"]).open("a") as output:
-    output.write(json.dumps({"args": args, "tag": os.environ.get("IMAGE_TAG")}) + "\\n")
+    output.write(json.dumps({"args": args, "tag": os.environ.get("IMAGE_TAG"), "profiles": os.environ.get("COMPOSE_PROFILES", "")}) + "\\n")
 if "--help" in args:
     print("--wait-timeout")
 elif "config" in args and "--quiet" not in args:
     print('services:\\n  shutterseek:\\n    environment:\\n      SHUTTERSEEK_CREATIONS_ENABLED: "' + os.environ["FAKE_ENABLED"] + '"')
+    print('      SHUTTERSEEK_LOCAL_EMBED_ENABLED: "' + os.environ["FAKE_LOCAL_EMBED"] + '"')
     if os.environ["FAKE_KEY"] == "true":
         print("      SHUTTERSEEK_CREATIONS_MODEL_KEY: test-only-model-key")
     else:
@@ -45,6 +46,7 @@ elif "up" in args and os.environ["FAKE_FAILURE"] == "true":
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                        DEPLOY_SHA=REVISION, SHUTTERSEEK_DEPLOY_PROJECT_DIR=str(root),
                        FAKE_ENABLED="true" if enabled else "false",
+                       FAKE_LOCAL_EMBED="true" if local_embed else "false",
                        FAKE_KEY="true" if key else "false",
                        FAKE_FAILURE="true" if failure else "false",
                        FAKE_VISIBLE_LOGS="true" if logs else "false",
@@ -61,16 +63,28 @@ elif "up" in args and os.environ["FAKE_FAILURE"] == "true":
         self.assertEqual(result.returncode, 0, result.stderr)
         up = next(call for call in calls if "up" in call["args"] and "--help" not in call["args"])
         self.assertIn("agent", up["args"])
+        self.assertNotIn("embedding", up["args"])
+        self.assertIn("--remove-orphans", up["args"])
         self.assertIn("--wait", up["args"])
         self.assertIn("--wait-timeout", up["args"])
         self.assertEqual(up["tag"], REVISION)
         self.assertTrue(marker)
 
-    def test_disabled_feature_deploys_only_app_and_embedding(self):
+    def test_disabled_feature_deploys_only_app_by_default(self):
         result, calls, marker = self.exercise(enabled=False, key=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         up = next(call for call in calls if "up" in call["args"] and "--help" not in call["args"])
         self.assertNotIn("agent", up["args"])
+        self.assertNotIn("embedding", up["args"])
+        self.assertIn("--remove-orphans", up["args"])
+        self.assertTrue(marker)
+
+    def test_optional_local_embed_enabled_includes_embedding(self):
+        result, calls, marker = self.exercise(enabled=False, key=False, local_embed=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        up = next(call for call in calls if "up" in call["args"] and "--help" not in call["args"])
+        self.assertIn("embedding", up["args"])
+        self.assertIn("local-embed", up["profiles"])
         self.assertTrue(marker)
 
     def test_missing_configuration_stops_before_any_pull_or_restart(self):
