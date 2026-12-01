@@ -151,15 +151,15 @@ jobs:
 
       - name: Publish tested ACR images
         if: env.ACR_REGISTRY != ''
-        timeout-minutes: 60
+        timeout-minutes: 90
         run: |
           set -eu
           ACR_PREFIX="${ACR_REGISTRY}/${ACR_NAMESPACE}"
           push_with_retry() {
             ref="$1"
             for attempt in 1 2 3; do
-              if timeout 600 docker push "$ref"; then return 0; fi
-              echo "Image push failed or timed out, attempt $attempt of 3" >&2
+              if timeout 900 docker push "$ref"; then return 0; fi
+              echo "Image push failed or timed out for $ref, attempt $attempt of 3" >&2
               sleep 15
             done
             return 1

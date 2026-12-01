@@ -19,8 +19,10 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /app/server ./cmd/server/
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata libwebp-tools exiftool curl
 WORKDIR /app
-COPY --from=backend-builder /app/server .
+# Copy frontend assets and config before the Go binary so backend-only changes
+# reuse cached layers in BuildKit and container registries (GHCR/ACR).
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 COPY config.yaml .
+COPY --from=backend-builder /app/server .
 EXPOSE 8080
 CMD ["./server"]
