@@ -22,6 +22,7 @@ func TestConfigLoadDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("QQBOT_PROGRESS_DELAY_SEC", "")
 	t.Setenv("QQBOT_RATE_LIMIT_PER_MIN", "15")
 	t.Setenv("QQBOT_MEDIA_TTL_SEC", "120")
+	t.Setenv("QQBOT_PROMPTS_FILE", "/app/config/prompts.yaml")
 	t.Setenv("QQBOT_ALLOW_PUBLIC_DM", "true")
 
 	cfg, err := Load()
@@ -46,8 +47,8 @@ func TestConfigLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.ProgressDelay != 12*time.Second {
 		t.Fatalf("ProgressDelay = %v, want default 12s", cfg.ProgressDelay)
 	}
-	if cfg.RateLimitPerMin != 15 || cfg.MediaTTL != 120*time.Second {
-		t.Fatalf("unexpected rate/ttl: %+v", cfg)
+	if cfg.RateLimitPerMin != 15 || cfg.MediaTTL != 120*time.Second || cfg.PromptsFile != "/app/config/prompts.yaml" {
+		t.Fatalf("unexpected rate/ttl/prompts: %+v", cfg)
 	}
 }
 

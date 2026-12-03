@@ -13,6 +13,7 @@ import (
 	einojsonschema "github.com/eino-contrib/jsonschema"
 
 	"shutterseek-qqbot/internal/mcpbridge"
+	"shutterseek-qqbot/internal/prompts"
 )
 
 const (
@@ -50,6 +51,7 @@ type inspectPhotosInput struct {
 type inspectTool struct {
 	chatModel  model.BaseChatModel
 	thumbs     ThumbnailFetcher
+	prompts    *prompts.Loader
 	maxInspect int
 	maxEdge    int
 }
@@ -161,13 +163,13 @@ func (t *inspectTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		return string(out), nil
 	}
 
+	visionPrompt := prompts.DefaultConfig().VisionSystemPrompt
+	if t.prompts != nil {
+		visionPrompt = t.prompts.Current().VisionSystemPrompt
+	}
+
 	visionMsgs := []*schema.Message{
-		schema.SystemMessage(
-			"你是严格的视觉看图复核助手。请仅根据你亲眼看到的图片内容评估每张候选照片（photo_id）是否符合用户的需求。" +
-				"不要编造画面中看不到的细节。请只输出合法的紧凑 JSON（不要加 markdown 代码块标记），结构如下：" +
-				`{"items":[{"photo_id":123,"match":"high|medium|low","summary":"15-35字简短客观中文画面描述（含主体、场景、清晰度/构图）"}],"recommended_ids":[123]}` +
-				" 其中 recommended_ids 按推荐度从高到低排列。",
-		),
+		schema.SystemMessage(visionPrompt),
 		{
 			Role:                  schema.User,
 			UserInputMultiContent: parts,

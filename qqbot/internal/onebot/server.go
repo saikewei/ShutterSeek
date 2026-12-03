@@ -19,6 +19,7 @@ import (
 	"shutterseek-qqbot/internal/config"
 	"shutterseek-qqbot/internal/mcpbridge"
 	"shutterseek-qqbot/internal/media"
+	"shutterseek-qqbot/internal/prompts"
 	"shutterseek-qqbot/internal/state"
 )
 
@@ -45,6 +46,7 @@ type Server struct {
 	agent          AgentRunner
 	store          *state.Store
 	relay          *media.Relay
+	prompts        *prompts.Loader
 	upgrader       websocket.Upgrader
 	sem            chan struct{}
 	echoSeq        atomic.Uint64
@@ -74,6 +76,18 @@ func NewServer(cfg *config.Config, ag AgentRunner, store *state.Store, relay *me
 		progressDelay:  cfg.ProgressDelay,
 		progressRepeat: defaultProgressRepeat,
 	}
+}
+
+// SetPrompts attaches a hot-reloading prompts loader for customizable QQ copy.
+func (s *Server) SetPrompts(loader *prompts.Loader) {
+	s.prompts = loader
+}
+
+func (s *Server) currentPrompts() prompts.Config {
+	if s.prompts != nil {
+		return s.prompts.Current()
+	}
+	return prompts.DefaultConfig()
 }
 
 // ServeWS authenticates and upgrades incoming OneBot v11 Reverse WebSocket connections.
@@ -219,27 +233,28 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 		return
 	}
 
+	p := s.currentPrompts()
 	if text == "" {
 		if isGroup {
-			_ = s.sendText(ctx, evt, "@照片姬 并描述想找的照片即可，比如「@照片姬 找几张 2020 年的海边日落」；发送 /help 查看说明。")
+			_ = s.sendText(ctx, evt, prompts.RenderBotTemplate(p.Messages.EmptyGroupPing, p.BotName, ""))
 		}
 		return
 	}
 
 	switch strings.ToLower(strings.TrimSpace(text)) {
 	case "/help", "help", "帮助":
-		_ = s.sendText(ctx, evt, helpText(scope))
+		_ = s.sendText(ctx, evt, helpText(p, scope))
 		return
 	case "/clear", "清空记忆", "重置":
 		if s.store != nil {
 			s.store.Clear(ctx, convKey)
 		}
-		_ = s.sendText(ctx, evt, "照片姬已清空本会话的找图上下文与去重记录～")
+		_ = s.sendText(ctx, evt, prompts.RenderBotTemplate(p.Messages.Cleared, p.BotName, ""))
 		return
 	}
 
 	if s.store != nil && !s.store.AllowRate(ctx, bucket, s.cfg.RateLimitPerMin) {
-		_ = s.sendText(ctx, evt, "找图太快啦，请稍等一分钟再找照片姬试试~")
+		_ = s.sendText(ctx, evt, prompts.RenderBotTemplate(p.Messages.RateLimited, p.BotName, ""))
 		return
 	}
 
@@ -262,7 +277,7 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 	stopProgress()
 	if err != nil {
 		log.Printf("onebot agent chat failed (conv=%s): %v", convKey, err)
-		_ = s.sendText(ctx, evt, "照片姬这会儿遇到一点小故障，请稍后再试。")
+		_ = s.sendText(ctx, evt, prompts.RenderBotTemplate(p.Messages.ChatError, p.BotName, ""))
 		return
 	}
 
@@ -276,12 +291,12 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 	}
 }
 
-func helpText(scope string) string {
+func helpText(p prompts.Config, scope string) string {
 	scopeLabel := "公开相册"
 	if scope == mcpbridge.ScopeAdmin {
 		scopeLabel = "主人全库"
 	}
-	return fmt.Sprintf("我是照片姬（当前范围：%s）\n直接告诉我你想找的画面、时间或相册就行，例如：\n1. 找几张海边日落\n2. 2020年夏天的街景\n3. 换一批 / 再来几张\n4. /clear 清空会话记忆", scopeLabel)
+	return prompts.RenderBotTemplate(p.Messages.HelpTemplate, p.BotName, scopeLabel)
 }
 
 func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(string), func()) {
@@ -289,10 +304,11 @@ func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(str
 		return nil, func() {}
 	}
 
+	progCfg := s.currentPrompts().Progress
 	const maxMsgs = 2
 	var (
 		mu       sync.Mutex
-		stage    = "照片姬正在翻找照片，请稍等一下～"
+		stage    = progCfg.Initial
 		lastSent string
 		sent     int
 		done     bool
@@ -371,7 +387,7 @@ func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(str
 		case <-ctx.Done():
 			return
 		case <-repeatTimer.C:
-			trySend("照片姬还在努力筛选中，马上就好～")
+			trySend(progCfg.StillWorking)
 		}
 	}()
 
@@ -465,9 +481,10 @@ func (s *Server) sendForward(ctx context.Context, evt Event, imageSegs []Segment
 	if evt.SelfID <= 0 {
 		uin = "10000"
 	}
+	botName := s.currentPrompts().BotName
 	nodes := make([]Segment, len(imageSegs))
 	for i, img := range imageSegs {
-		nodes[i] = ForwardNode(uin, "照片姬", []Segment{img})
+		nodes[i] = ForwardNode(uin, botName, []Segment{img})
 	}
 	if evt.MessageType == "group" {
 		return s.callAction(ctx, "send_group_forward_msg", map[string]any{

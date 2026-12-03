@@ -20,6 +20,7 @@ type Config struct {
 	LLMModel          string
 	LLMTimeout        time.Duration
 	MaxSteps          int
+	PromptsFile       string
 	OneBotToken       string
 	AllowedGroups     map[int64]bool
 	OwnerIDs          map[int64]bool
@@ -94,6 +95,7 @@ func Load() (*Config, error) {
 		cfg.MaxSteps = n
 	}
 
+	cfg.PromptsFile = envStr("QQBOT_PROMPTS_FILE")
 	cfg.OneBotToken = envStr("QQBOT_ONEBOT_TOKEN")
 	groups, err := parseIDSet(envStr("QQBOT_ALLOWED_GROUPS"))
 	if err != nil {
