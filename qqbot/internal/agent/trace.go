@@ -69,12 +69,13 @@ func newTurnTracer(convKey, scope string, logf func(format string, args ...any))
 	if logf == nil {
 		logf = log.Printf
 	}
+	startedAt := time.Now()
 	return &turnTracer{
-		id:        fmt.Sprintf("turn-%d", turnSeq.Add(1)),
+		id:        fmt.Sprintf("%s-%d", startedAt.In(cstZone).Format("20060102-150405.000"), turnSeq.Add(1)),
 		convKey:   convKey,
 		scope:     scope,
 		logf:      logf,
-		startedAt: time.Now(),
+		startedAt: startedAt,
 	}
 }
 

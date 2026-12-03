@@ -97,6 +97,16 @@ export async function fetchAgentTraces(params: AgentTraceQuery = {}): Promise<Ag
   return data
 }
 
+/**
+ * Builds a collision-free key for trace rows, including legacy records whose
+ * in-memory `turn-1` IDs reset whenever qqbot restarted.
+ */
+export function traceUniqueKey(
+  item: Pick<AgentTraceRecord, 'id' | 'started_at' | 'finished_at' | 'conv_key' | 'duration_ms' | 'total_tokens'>,
+): string {
+  return `${item.id}|${item.started_at || ''}|${item.finished_at || ''}|${item.conv_key || ''}|${item.duration_ms ?? ''}|${item.total_tokens ?? ''}`
+}
+
 export function photoThumbUrl(id: number): string {
   return `${THUMB_BASE}/${id}.webp`
 }
