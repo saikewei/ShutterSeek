@@ -143,7 +143,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 
 	var reply string
 	if outMsg != nil {
-		reply = strings.TrimSpace(outMsg.Content)
+		reply = stripMarkdown(outMsg.Content)
 	}
 	ids := collector.PhotoIDs()
 	if reply == "" && len(ids) > 0 {
@@ -166,7 +166,7 @@ func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 	} else {
 		b.WriteString("当前可见权限：public（群聊/访客范围，仅限公开相册照片；后端 SQL 已强制隔离私密照片）。\n")
 	}
-	b.WriteString(fmt.Sprintf("单次最多发送 %d 张照片；日常找图优先挑最契合的 1-4 张，用户明确要求多张时再按上限返回。\n\n", a.maxPhotos))
+	b.WriteString(fmt.Sprintf("单次最多发送 %d 张照片；若用户明确指定了数量（如“一张”“三张”），必须严格按指定数量返回（不超过上限）；未指定时优先挑最契合的 1-4 张。\n\n", a.maxPhotos))
 
 	b.WriteString("工具使用规范：\n")
 	b.WriteString("1. 需要按事件、地点或相册名找图（如“去年日本”“毕业照”“香港”）或不确定有哪些相册时，先调用 list_albums 查看相册标题和起止日期，结合 album_id 检索。\n")
@@ -174,6 +174,7 @@ func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 	b.WriteString("3. 调用 search_photos 搜索：视觉画面词（如“海边日落”“夜晚霓虹”）放进 query，日期范围转成 +08 YYYY-MM 或 YYYY-MM-DD 传入 from/to；纯看近期照片用 sort=recent，随便看看用 sort=random。\n")
 	b.WriteString("4. 若返回 scope_total=0 且有 visible_date_min/visible_date_max，说明所选时间/相册在当前权限下没有照片：先尝试放宽条件重搜，或坦诚告知用户当前可见照片的时间范围。\n")
 	b.WriteString("5. 决定要发出哪些照片后，必须先调用 deliver_photos(photo_ids=[...], caption=...)，再输出简短自然的中文回复；绝不要把 /api/v1/bot/... 等内部链接或 JSON 原样贴给用户，也不要编造未查到的照片。\n")
+	b.WriteString("6. 回复格式与事实约束：QQ 客户端不支持渲染 Markdown，严禁使用 **加粗**、*斜体*、`代码`、# 标题、- 列表或 [文本](链接) 等任何 Markdown 语法，只输出纯文本；此外你只能看到工具返回的元数据（相似度分数、拍摄时间、相册名、EXIF），看不到图片画面本身，绝不要编造未在元数据中出现的画面细节（如人物表情、衣着、现场氛围等）。\n")
 
 	if len(seenIDs) > 0 {
 		limit := len(seenIDs)
