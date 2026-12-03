@@ -64,7 +64,7 @@ func (s *AlbumService) InvalidateCaches() {
 	if s == nil || s.Cache == nil {
 		return
 	}
-	s.Cache.DelPatterns("cache:albums*", "cache:photo_dates*", "cache:album_dates*",
+	s.Cache.DelPatterns("cache:albums*", "cache:bot_albums*", "cache:photo_dates*", "cache:album_dates*",
 		"cache:first_page*", "cache:album_photos*",
 		KeyTotalPhotos+"*")
 }
