@@ -31,9 +31,10 @@ type Handler struct {
 	SearchSvc   *service.SearchService
 	UploadSvc   *service.UploadService
 	PhotoSvc    *service.PhotoService
-	StatsSvc    *service.StatsService
-	CreationSvc *service.CreationService
-	BotCfg      config.BotConfig
+	StatsSvc      *service.StatsService
+	CreationSvc   *service.CreationService
+	AgentTraceSvc *service.AgentTraceService
+	BotCfg        config.BotConfig
 	BotSvc      *service.BotService
 	// ThumbnailsDir is where {id}.webp files live; Thumbnail serves them from
 	// inside the authenticated group.

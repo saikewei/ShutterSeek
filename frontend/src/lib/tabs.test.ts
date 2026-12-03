@@ -60,6 +60,7 @@ describe('shellTitle', () => {
 
   it('names the admin subpages', () => {
     expect(shellTitle('/admin')).toBe('管理')
+    expect(shellTitle('/admin/agent-logs')).toBe('Agent 日志')
     expect(shellTitle('/admin/logs')).toBe('用户日志')
     expect(shellTitle('/admin/status')).toBe('系统状态')
   })

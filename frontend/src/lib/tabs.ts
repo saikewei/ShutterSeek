@@ -75,6 +75,7 @@ export function shellTitle(path: string): string {
   if (path === '/') return ''
   if (path.startsWith('/albums')) return '相册'
   if (path.startsWith('/search')) return '搜索'
+  if (path.startsWith('/admin/agent-logs')) return 'Agent 日志'
   if (path.startsWith('/admin/logs')) return '用户日志'
   if (path.startsWith('/admin/invites')) return '邀请码'
   if (path.startsWith('/admin/status')) return '系统状态'

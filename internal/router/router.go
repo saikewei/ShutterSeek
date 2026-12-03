@@ -85,6 +85,7 @@ func Setup(h *handler.Handler, thumbDir, modelsDir string) *gin.Engine {
 			// not a resource of its own, and the flat group prefix would
 			// otherwise expose it as the very generic /api/v1/stats.
 			admin.GET("/admin/stats", h.AdminStats)
+			admin.GET("/admin/agent-traces", h.AdminAgentTraces)
 			admin.GET("/photos/range", h.PhotoRange)
 			admin.POST("/photos/upload", h.Upload)
 			admin.POST("/photos/upload/batch", h.UploadBatch)
