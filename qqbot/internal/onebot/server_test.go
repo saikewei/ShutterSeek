@@ -22,10 +22,14 @@ import (
 type stubAgent struct {
 	lastReq agent.ChatRequest
 	resp    agent.ChatResponse
+	chatFn  func(context.Context, agent.ChatRequest) (agent.ChatResponse, error)
 }
 
-func (s *stubAgent) Chat(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+func (s *stubAgent) Chat(ctx context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
 	s.lastReq = req
+	if s.chatFn != nil {
+		return s.chatFn(ctx, req)
+	}
 	return s.resp, nil
 }
 
@@ -151,5 +155,112 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 	}
 	if ag.lastReq.Scope != mcpbridge.ScopeAdmin {
 		t.Fatalf("owner dm scope = %q, want admin", ag.lastReq.Scope)
+	}
+}
+
+func TestOneBotServer_SlowAndFastProgressNotices(t *testing.T) {
+	cfg := &config.Config{
+		PublicToken:       "pub-tok",
+		AdminToken:        "adm-tok",
+		OneBotToken:       "ob-secret",
+		OwnerIDs:          map[int64]bool{777: true},
+		MaxPhotosPerReply: 6,
+		ForwardThreshold:  5,
+		ProgressDelay:     35 * time.Millisecond,
+		RateLimitPerMin:   10,
+		MediaMode:         "url",
+		MediaBaseURL:      "http://qqbot:8090",
+		MediaTTL:          60 * time.Second,
+	}
+	st := state.NewStore(nil)
+	relay := media.NewRelay("http://127.0.0.1:8080", "pub-tok", "adm-tok", cfg.MediaBaseURL, cfg.MediaTTL)
+	ag := &stubAgent{}
+	ob := NewServer(cfg, ag, st, relay)
+	ob.progressRepeat = 500 * time.Millisecond
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/onebot/v11/ws", ob.ServeWS)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/onebot/v11/ws?access_token=ob-secret"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer ws.Close()
+
+	var wsMu sync.Mutex
+	writeWS := func(v any) error {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		return ws.WriteJSON(v)
+	}
+
+	actions := make(chan actionRequest, 8)
+	go func() {
+		for {
+			_, raw, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req actionRequest
+			if json.Unmarshal(raw, &req) != nil {
+				continue
+			}
+			_ = writeWS(map[string]any{
+				"echo":    req.Echo,
+				"status":  "ok",
+				"retcode": 0,
+			})
+			actions <- req
+		}
+	}()
+
+	// Slow turn (> ProgressDelay) emits a progress hint before final photo reply.
+	ag.chatFn = func(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+		if req.OnProgress != nil {
+			req.OnProgress("照片姬正在用识图功能逐张核对候选照片，请稍等一下～")
+		}
+		time.Sleep(100 * time.Millisecond)
+		return agent.ChatResponse{Reply: "选好啦", PhotoIDs: []int64{1}}, nil
+	}
+	if err := writeWS(Event{
+		PostType:    "message",
+		MessageType: "private",
+		SelfID:      999,
+		UserID:      777,
+		RawMessage:  "慢一点的找图",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-actions
+	second := <-actions
+	rawFirst, _ := json.Marshal(first.Params)
+	rawSecond, _ := json.Marshal(second.Params)
+	if !strings.Contains(string(rawFirst), "照片姬正在用识图功能") {
+		t.Fatalf("expected progress message first, got: %s", string(rawFirst))
+	}
+	if !strings.Contains(string(rawSecond), "选好啦") {
+		t.Fatalf("expected final reply second, got: %s", string(rawSecond))
+	}
+
+	// Fast turn (< ProgressDelay) emits zero progress hints.
+	ag.chatFn = func(_ context.Context, _ agent.ChatRequest) (agent.ChatResponse, error) {
+		return agent.ChatResponse{Reply: "秒回结果", PhotoIDs: []int64{2}}, nil
+	}
+	if err := writeWS(Event{
+		PostType:    "message",
+		MessageType: "private",
+		SelfID:      999,
+		UserID:      777,
+		RawMessage:  "快一点的找图",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fastAct := <-actions
+	rawFast, _ := json.Marshal(fastAct.Params)
+	if !strings.Contains(string(rawFast), "秒回结果") {
+		t.Fatalf("expected direct final reply without progress notice, got: %s", string(rawFast))
 	}
 }

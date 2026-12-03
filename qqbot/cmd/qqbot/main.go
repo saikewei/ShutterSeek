@@ -62,12 +62,20 @@ func main() {
 	}
 	log.Printf("✓ LLM ready (model=%s)", cfg.LLMModel)
 
-	photoAgent, err := agent.NewPhotoAgent(rootCtx, chatModel, mcpTools, cfg.MaxPhotosPerReply, cfg.MaxSteps, cfg.LLMTimeout)
+	relay := media.NewRelay(cfg.ShutterSeekURL, cfg.PublicToken, cfg.AdminToken, cfg.MediaBaseURL, cfg.MediaTTL)
+	photoAgent, err := agent.NewPhotoAgent(
+		rootCtx,
+		chatModel,
+		mcpTools,
+		cfg.MaxPhotosPerReply,
+		cfg.MaxSteps,
+		cfg.LLMTimeout,
+		agent.WithThumbnailFetcher(relay),
+	)
 	if err != nil {
 		log.Fatalf("init Eino ReAct agent: %v", err)
 	}
 
-	relay := media.NewRelay(cfg.ShutterSeekURL, cfg.PublicToken, cfg.AdminToken, cfg.MediaBaseURL, cfg.MediaTTL)
 	obServer := onebot.NewServer(cfg, photoAgent, store, relay)
 	mux := server.NewMux(cfg, photoAgent, store, relay, obServer)
 

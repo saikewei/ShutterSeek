@@ -33,11 +33,12 @@ type toolSpan struct {
 
 // turnTracer captures per-turn Eino LLM and tool execution logs for diagnostics.
 type turnTracer struct {
-	id        string
-	convKey   string
-	scope     string
-	logf      func(format string, args ...any)
-	startedAt time.Time
+	id         string
+	convKey    string
+	scope      string
+	logf       func(format string, args ...any)
+	onProgress func(stage string)
+	startedAt  time.Time
 
 	mu               sync.Mutex
 	llmCalls         int
@@ -215,10 +216,30 @@ func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, inpu
 	}
 
 	t.logf("[agent %s] tool %s start args=%s", t.id, name, truncateLog(args, 600))
+	if t.onProgress != nil {
+		t.onProgress(stageForTool(name))
+	}
 	return context.WithValue(ctx, toolSpanKey{}, toolSpan{
 		name:      name,
 		startedAt: time.Now(),
 	})
+}
+
+func stageForTool(toolName string) string {
+	switch toolName {
+	case "list_albums":
+		return "照片姬正在翻看相册目录…"
+	case "get_date_distribution":
+		return "照片姬正在查看时间线分布…"
+	case "search_photos":
+		return "照片姬正在照片库里检索候选照片…"
+	case "inspect_photos":
+		return "照片姬正在用识图功能逐张核对候选照片，请稍等一下～"
+	case "deliver_photos":
+		return "照片姬挑好啦，正在准备发送原图…"
+	default:
+		return "照片姬正在处理找图请求…"
+	}
 }
 
 func (t *turnTracer) onToolEnd(ctx context.Context, info *einocb.RunInfo, output *tool.CallbackOutput) context.Context {

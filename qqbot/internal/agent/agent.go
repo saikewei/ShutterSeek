@@ -29,6 +29,7 @@ type ChatRequest struct {
 	UserMessage  string
 	History      []state.Turn
 	SeenPhotoIDs []int64
+	OnProgress   func(stage string)
 }
 
 // ChatResponse returns the LLM reply text and queued original photo IDs.
@@ -37,11 +38,26 @@ type ChatResponse struct {
 	PhotoIDs []int64
 }
 
+type agentOptions struct {
+	thumbs ThumbnailFetcher
+}
+
+// PhotoAgentOption configures optional PhotoAgent capabilities such as multimodal inspection.
+type PhotoAgentOption func(*agentOptions)
+
+// WithThumbnailFetcher enables the multimodal inspect_photos tool backed by thumbs.
+func WithThumbnailFetcher(thumbs ThumbnailFetcher) PhotoAgentOption {
+	return func(o *agentOptions) {
+		o.thumbs = thumbs
+	}
+}
+
 // PhotoAgent orchestrates ShutterSeek MCP retrieval and photo delivery using CloudWeGo Eino ReAct.
 type PhotoAgent struct {
 	reactAgent *react.Agent
 	maxPhotos  int
 	timeout    time.Duration
+	hasVision  bool
 	nowFunc    func() time.Time
 	logf       func(format string, args ...any)
 }
@@ -56,13 +72,14 @@ func NewOpenAIChatModel(ctx context.Context, cfg *config.Config) (model.ToolCall
 	})
 }
 
-// NewPhotoAgent constructs a ReAct agent combining remote MCP tools and local deliver_photos.
+// NewPhotoAgent constructs a ReAct agent combining remote MCP tools, optional vision inspection, and deliver_photos.
 func NewPhotoAgent(
 	ctx context.Context,
 	chatModel model.ToolCallingChatModel,
 	mcpTools []tool.BaseTool,
 	maxPhotos, maxSteps int,
 	timeout time.Duration,
+	opts ...PhotoAgentOption,
 ) (*PhotoAgent, error) {
 	if maxPhotos <= 0 {
 		maxPhotos = 6
@@ -74,8 +91,25 @@ func NewPhotoAgent(
 		timeout = 60 * time.Second
 	}
 
-	allTools := make([]tool.BaseTool, 0, len(mcpTools)+1)
+	var cfg agentOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	allTools := make([]tool.BaseTool, 0, len(mcpTools)+2)
 	allTools = append(allTools, mcpTools...)
+	hasVision := false
+	if cfg.thumbs != nil && chatModel != nil {
+		allTools = append(allTools, &inspectTool{
+			chatModel:  chatModel,
+			thumbs:     cfg.thumbs,
+			maxInspect: defaultInspectLimit,
+			maxEdge:    defaultInspectMaxEdge,
+		})
+		hasVision = true
+	}
 	allTools = append(allTools, &deliverTool{maxPhotos: maxPhotos})
 
 	ra, err := react.NewAgent(ctx, &react.AgentConfig{
@@ -93,6 +127,7 @@ func NewPhotoAgent(
 		reactAgent: ra,
 		maxPhotos:  maxPhotos,
 		timeout:    timeout,
+		hasVision:  hasVision,
 		nowFunc:    time.Now,
 		logf:       log.Printf,
 	}, nil
@@ -129,6 +164,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	msgs = append(msgs, schema.UserMessage(req.UserMessage))
 
 	tracer := newTurnTracer(req.ConvKey, scope, a.logf)
+	tracer.onProgress = req.OnProgress
 	tracer.logStart(len(req.History), len(req.SeenPhotoIDs), req.UserMessage)
 
 	outMsg, err := a.reactAgent.Generate(
@@ -159,7 +195,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 	now := a.nowFunc().In(cstZone)
 	var b strings.Builder
-	b.WriteString("你是 ShutterSeek 摄影相册的智能找图助手，服务于 QQ 群聊与私聊用户。\n")
+	b.WriteString("你是「照片姬」，ShutterSeek 摄影相册的智能找图助手，服务于 QQ 群聊与私聊用户。对话中请以「照片姬」自称，语气亲切自然、简洁干练。\n")
 	b.WriteString(fmt.Sprintf("当前日期（+08 东八区）：%s（今年是 %d 年）。\n", now.Format("2006-01-02"), now.Year()))
 	if scope == mcpbridge.ScopeAdmin {
 		b.WriteString("当前可见权限：admin（仅限主人私聊，可检索全库照片与相册）。\n")
@@ -173,8 +209,13 @@ func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 	b.WriteString("2. 不确定库内有哪些年份/月份的照片时，可调用 get_date_distribution 查看可见时间分布。\n")
 	b.WriteString("3. 调用 search_photos 搜索：视觉画面词（如“海边日落”“夜晚霓虹”）放进 query，日期范围转成 +08 YYYY-MM 或 YYYY-MM-DD 传入 from/to；纯看近期照片用 sort=recent，随便看看用 sort=random。\n")
 	b.WriteString("4. 若返回 scope_total=0 且有 visible_date_min/visible_date_max，说明所选时间/相册在当前权限下没有照片：先尝试放宽条件重搜，或坦诚告知用户当前可见照片的时间范围。\n")
-	b.WriteString("5. 决定要发出哪些照片后，必须先调用 deliver_photos(photo_ids=[...], caption=...)，再输出简短自然的中文回复；绝不要把 /api/v1/bot/... 等内部链接或 JSON 原样贴给用户，也不要编造未查到的照片。\n")
-	b.WriteString("6. 回复格式与事实约束：QQ 客户端不支持渲染 Markdown，严禁使用 **加粗**、*斜体*、`代码`、# 标题、- 列表或 [文本](链接) 等任何 Markdown 语法，只输出纯文本；此外你只能看到工具返回的元数据（相似度分数、拍摄时间、相册名、EXIF），看不到图片画面本身，绝不要编造未在元数据中出现的画面细节（如人物表情、衣着、现场氛围等）。\n")
+	nextRule := 5
+	if a.hasVision {
+		b.WriteString("5. 多模态识图复核：当用户对具体画面内容、清晰度、构图、人物状态或特定场景有要求，或检索结果相似度接近需要精选时，请调用 inspect_photos(photo_ids=[...], criteria=...) 查看 3-6 张候选缩略图的实际画面，剔除跑题/模糊/闭眼等照片后再挑出最佳结果；若是纯机械需求（如“最近 3 张”“随便来几张”）可直接发图，无需额外识图。\n")
+		nextRule = 6
+	}
+	b.WriteString(fmt.Sprintf("%d. 决定要发出哪些照片后，必须先调用 deliver_photos(photo_ids=[...], caption=...)，再输出简短自然的中文回复；绝不要把 /api/v1/bot/... 等内部链接或 JSON 原样贴给用户，也不要编造未查到的照片。\n", nextRule))
+	b.WriteString(fmt.Sprintf("%d. 回复格式与事实约束：QQ 客户端不支持渲染 Markdown，严禁使用 **加粗**、*斜体*、`代码`、# 标题、- 列表或 [文本](链接) 等任何 Markdown 语法，只输出纯文本；可以简洁客观地描述你通过识图亲眼看到的画面特征，但对于未经识图查看的照片绝不要编造画面细节。\n", nextRule+1))
 
 	if len(seenIDs) > 0 {
 		limit := len(seenIDs)

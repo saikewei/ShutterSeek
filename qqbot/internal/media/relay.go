@@ -16,6 +16,7 @@ import (
 const (
 	defaultTicketUses   = 2
 	maxBase64ImageBytes = 30 << 20
+	maxThumbnailBytes   = 2 << 20
 )
 
 type ticket struct {
@@ -144,6 +145,46 @@ func (r *Relay) FetchBase64(ctx context.Context, photoID int64, scope string) (s
 	}
 	if len(data) > maxBase64ImageBytes {
 		return "", fmt.Errorf("original %d exceeds max base64 size (%d bytes)", photoID, maxBase64ImageBytes)
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+// FetchThumbnailBase64 downloads a JPEG thumbnail (max_edge clamped to 64..1080, default 512)
+// using the caller's visibility scope and returns its base64 encoding.
+func (r *Relay) FetchThumbnailBase64(ctx context.Context, photoID int64, scope string, maxEdge int) (string, error) {
+	if maxEdge <= 0 {
+		maxEdge = 512
+	}
+	if maxEdge < 64 {
+		maxEdge = 64
+	} else if maxEdge > 1080 {
+		maxEdge = 1080
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/bot/photos/%d/thumbnail?format=jpeg&max_edge=%d", r.shutterSeekURL, photoID, maxEdge)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	if token := r.tokenForScope(scope); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("fetch thumbnail %d: status %d", photoID, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxThumbnailBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxThumbnailBytes {
+		return "", fmt.Errorf("thumbnail %d exceeds max size (%d bytes)", photoID, maxThumbnailBytes)
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }

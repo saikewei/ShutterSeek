@@ -89,3 +89,45 @@ func TestRelay_StreamConsumeExpireAndBase64(t *testing.T) {
 		t.Fatalf("decoded base64 = (%q, %v)", string(raw), err)
 	}
 }
+
+func TestRelay_FetchThumbnailBase64(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bot/photos/77/thumbnail" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("format") != "jpeg" || r.URL.Query().Get("max_edge") != "512" {
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer pub-tok":
+			_, _ = w.Write([]byte("PUB-THUMB"))
+		case "Bearer adm-tok":
+			_, _ = w.Write([]byte("ADM-THUMB"))
+		default:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	}))
+	defer upstream.Close()
+
+	relay := NewRelay(upstream.URL, "pub-tok", "adm-tok", "http://qqbot:8090", 5*time.Second)
+
+	pubB64, err := relay.FetchThumbnailBase64(context.Background(), 77, "public", 0)
+	if err != nil {
+		t.Fatalf("FetchThumbnailBase64 public: %v", err)
+	}
+	pubRaw, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil || string(pubRaw) != "PUB-THUMB" {
+		t.Fatalf("public thumb = (%q, %v)", string(pubRaw), err)
+	}
+
+	admB64, err := relay.FetchThumbnailBase64(context.Background(), 77, "admin", 512)
+	if err != nil {
+		t.Fatalf("FetchThumbnailBase64 admin: %v", err)
+	}
+	admRaw, err := base64.StdEncoding.DecodeString(admB64)
+	if err != nil || string(admRaw) != "ADM-THUMB" {
+		t.Fatalf("admin thumb = (%q, %v)", string(admRaw), err)
+	}
+}

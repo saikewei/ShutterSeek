@@ -30,9 +30,15 @@ func TestStripMarkdown(t *testing.T) {
 func TestBuildSystemPrompt_PlainTextAndCountRules(t *testing.T) {
 	pa := &PhotoAgent{maxPhotos: 6, nowFunc: time.Now}
 	prompt := pa.buildSystemPrompt(mcpbridge.ScopeAdmin, nil)
-	for _, want := range []string{"Markdown", "纯文本", "严格按指定数量", "看不到图片画面本身"} {
+	for _, want := range []string{"照片姬", "Markdown", "纯文本", "严格按指定数量", "未经识图查看的照片"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("system prompt missing %q", want)
 		}
+	}
+
+	paVision := &PhotoAgent{maxPhotos: 6, hasVision: true, nowFunc: time.Now}
+	visionPrompt := paVision.buildSystemPrompt(mcpbridge.ScopeAdmin, nil)
+	if !strings.Contains(visionPrompt, "inspect_photos") {
+		t.Fatalf("expected inspect_photos instructions when hasVision is true")
 	}
 }

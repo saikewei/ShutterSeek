@@ -27,6 +27,7 @@ type Config struct {
 	TriggerPrefix     string
 	MaxPhotosPerReply int
 	ForwardThreshold  int
+	ProgressDelay     time.Duration
 	RateLimitPerMin   int
 	MediaMode         string
 	MediaBaseURL      string
@@ -55,6 +56,7 @@ func Load() (*Config, error) {
 		OwnerIDs:          map[int64]bool{},
 		MaxPhotosPerReply: 6,
 		ForwardThreshold:  5,
+		ProgressDelay:     5 * time.Second,
 		RateLimitPerMin:   10,
 		MediaMode:         "url",
 		MediaBaseURL:      "http://shutterseek-qqbot:8090",
@@ -119,6 +121,9 @@ func Load() (*Config, error) {
 	}
 	if n, ok := envInt("QQBOT_FORWARD_THRESHOLD"); ok && n > 0 {
 		cfg.ForwardThreshold = n
+	}
+	if n, ok := envInt("QQBOT_PROGRESS_DELAY_SEC"); ok && n >= 0 {
+		cfg.ProgressDelay = time.Duration(n) * time.Second
 	}
 	if n, ok := envInt("QQBOT_RATE_LIMIT_PER_MIN"); ok && n >= 0 {
 		cfg.RateLimitPerMin = n

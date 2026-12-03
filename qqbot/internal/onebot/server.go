@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	defaultActionTimeout = 20 * time.Second
-	maxConcurrentTurns   = 4
+	defaultActionTimeout  = 20 * time.Second
+	defaultProgressRepeat = 10 * time.Second
+	maxConcurrentTurns    = 4
 )
 
 // AgentRunner abstracts PhotoAgent for decoupled OneBot server testing.
@@ -38,15 +39,17 @@ type actionRequest struct {
 	Echo   string         `json:"echo"`
 }
 
-// Server terminates NapCatQQ OneBot v11 Reverse WebSocket connections and handles group/DM chats.
+// Server terminates OneBot v11 Reverse WebSocket connections and handles group/DM chats.
 type Server struct {
-	cfg      *config.Config
-	agent    AgentRunner
-	store    *state.Store
-	relay    *media.Relay
-	upgrader websocket.Upgrader
-	sem      chan struct{}
-	echoSeq  atomic.Uint64
+	cfg            *config.Config
+	agent          AgentRunner
+	store          *state.Store
+	relay          *media.Relay
+	upgrader       websocket.Upgrader
+	sem            chan struct{}
+	echoSeq        atomic.Uint64
+	progressDelay  time.Duration
+	progressRepeat time.Duration
 
 	connMu  sync.Mutex
 	conn    *websocket.Conn
@@ -66,8 +69,10 @@ func NewServer(cfg *config.Config, ag AgentRunner, store *state.Store, relay *me
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(*http.Request) bool { return true },
 		},
-		sem:     make(chan struct{}, maxConcurrentTurns),
-		pending: make(map[string]chan Event),
+		sem:            make(chan struct{}, maxConcurrentTurns),
+		pending:        make(map[string]chan Event),
+		progressDelay:  cfg.ProgressDelay,
+		progressRepeat: defaultProgressRepeat,
 	}
 }
 
@@ -216,7 +221,7 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 
 	if text == "" {
 		if isGroup {
-			_ = s.sendText(ctx, evt, "@我并描述想找的照片即可，比如「@我 找几张 2020 年的海边日落」；发送 /help 查看说明。")
+			_ = s.sendText(ctx, evt, "@照片姬 并描述想找的照片即可，比如「@照片姬 找几张 2020 年的海边日落」；发送 /help 查看说明。")
 		}
 		return
 	}
@@ -229,12 +234,12 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 		if s.store != nil {
 			s.store.Clear(ctx, convKey)
 		}
-		_ = s.sendText(ctx, evt, "已清空本会话的找图上下文与去重记录。")
+		_ = s.sendText(ctx, evt, "照片姬已清空本会话的找图上下文与去重记录～")
 		return
 	}
 
 	if s.store != nil && !s.store.AllowRate(ctx, bucket, s.cfg.RateLimitPerMin) {
-		_ = s.sendText(ctx, evt, "找图太快啦，请稍等一分钟再试~")
+		_ = s.sendText(ctx, evt, "找图太快啦，请稍等一分钟再找照片姬试试~")
 		return
 	}
 
@@ -245,16 +250,19 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 		seen = s.store.SeenPhotoIDs(ctx, convKey)
 	}
 
+	onProgress, stopProgress := s.startProgressNotifier(ctx, evt)
 	resp, err := s.agent.Chat(ctx, agent.ChatRequest{
 		ConvKey:      convKey,
 		Scope:        scope,
 		UserMessage:  text,
 		History:      hist,
 		SeenPhotoIDs: seen,
+		OnProgress:   onProgress,
 	})
+	stopProgress()
 	if err != nil {
 		log.Printf("onebot agent chat failed (conv=%s): %v", convKey, err)
-		_ = s.sendText(ctx, evt, "找图服务暂时出错了，请稍后再试。")
+		_ = s.sendText(ctx, evt, "照片姬这会儿遇到一点小故障，请稍后再试。")
 		return
 	}
 
@@ -273,7 +281,133 @@ func helpText(scope string) string {
 	if scope == mcpbridge.ScopeAdmin {
 		scopeLabel = "主人全库"
 	}
-	return fmt.Sprintf("ShutterSeek 找图助手（当前范围：%s）\n直接自然语言描述画面/时间/相册即可，例如：\n- 找几张海边日落\n- 2020年夏天的街景\n- 换一批 / 再来几张\n- /clear 清空会话记忆", scopeLabel)
+	return fmt.Sprintf("我是照片姬（当前范围：%s）\n直接告诉我你想找的画面、时间或相册就行，例如：\n1. 找几张海边日落\n2. 2020年夏天的街景\n3. 换一批 / 再来几张\n4. /clear 清空会话记忆", scopeLabel)
+}
+
+func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(string), func()) {
+	if s.progressDelay <= 0 {
+		return nil, func() {}
+	}
+
+	const maxMsgs = 2
+	var (
+		mu       sync.Mutex
+		stage    = "照片姬正在翻找照片，请稍等一下～"
+		lastSent string
+		sent     int
+		done     bool
+	)
+
+	stageCh := make(chan struct{}, 8)
+	stopCh := make(chan struct{})
+	finished := make(chan struct{})
+
+	onProgress := func(next string) {
+		next = strings.TrimSpace(next)
+		if next == "" {
+			return
+		}
+		mu.Lock()
+		if done {
+			mu.Unlock()
+			return
+		}
+		stage = next
+		shouldNotify := sent > 0 && sent < maxMsgs && next != lastSent
+		mu.Unlock()
+		if shouldNotify {
+			select {
+			case stageCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	trySend := func(fallback string) bool {
+		mu.Lock()
+		if done || sent >= maxMsgs {
+			mu.Unlock()
+			return false
+		}
+		msg := stage
+		if msg == "" || msg == lastSent {
+			if fallback == "" || fallback == lastSent {
+				mu.Unlock()
+				return false
+			}
+			msg = fallback
+		}
+		lastSent = msg
+		sent++
+		mu.Unlock()
+
+		select {
+		case <-stopCh:
+			return false
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		_ = s.sendText(ctx, evt, msg)
+		return true
+	}
+
+	go func() {
+		defer close(finished)
+
+		delayTimer := time.NewTimer(s.progressDelay)
+		defer delayTimer.Stop()
+
+		select {
+		case <-stopCh:
+			return
+		case <-ctx.Done():
+			return
+		case <-delayTimer.C:
+		}
+
+		trySend("")
+
+		repeat := s.progressRepeat
+		if repeat <= 0 {
+			repeat = defaultProgressRepeat
+		}
+		repeatTimer := time.NewTimer(repeat)
+		defer repeatTimer.Stop()
+
+		for {
+			mu.Lock()
+			finishedAll := done || sent >= maxMsgs
+			mu.Unlock()
+			if finishedAll {
+				return
+			}
+
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-stageCh:
+				trySend("")
+			case <-repeatTimer.C:
+				trySend("照片姬还在努力筛选中，马上就好～")
+				return
+			}
+		}
+	}()
+
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			mu.Lock()
+			done = true
+			mu.Unlock()
+			close(stopCh)
+			<-finished
+		})
+	}
+	return onProgress, stop
 }
 
 func (s *Server) deliverResponse(ctx context.Context, evt Event, scope string, resp agent.ChatResponse) error {
@@ -355,7 +489,7 @@ func (s *Server) sendForward(ctx context.Context, evt Event, imageSegs []Segment
 	}
 	nodes := make([]Segment, len(imageSegs))
 	for i, img := range imageSegs {
-		nodes[i] = ForwardNode(uin, "ShutterSeek", []Segment{img})
+		nodes[i] = ForwardNode(uin, "照片姬", []Segment{img})
 	}
 	if evt.MessageType == "group" {
 		return s.callAction(ctx, "send_group_forward_msg", map[string]any{
