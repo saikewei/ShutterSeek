@@ -29,13 +29,17 @@ func exerciseStore(t *testing.T, s *Store) {
 		t.Fatalf("seen len = %d, want 4 (%v)", len(seen), seen)
 	}
 
-	// History rolling cap at maxTurns (6)
+	// History rolling cap at maxTurns (6) and PhotoCount persistence
 	for i := 0; i < 8; i++ {
 		s.AppendHistory(ctx, conv, "u", "a")
 	}
+	s.AppendHistoryWithPhotos(ctx, conv, "u-photo", "a-photo", 3)
 	hist := s.History(ctx, conv)
 	if len(hist) != maxTurns {
 		t.Fatalf("history len = %d, want %d", len(hist), maxTurns)
+	}
+	if last := hist[len(hist)-1]; last.User != "u-photo" || last.Assistant != "a-photo" || last.PhotoCount != 3 {
+		t.Fatalf("last turn = %+v, want u-photo/a-photo/PhotoCount=3", last)
 	}
 
 	// Clear resets both history and seen IDs

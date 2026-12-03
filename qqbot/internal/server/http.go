@@ -114,7 +114,9 @@ func NewMux(
 		}
 
 		if store != nil {
-			store.AppendHistory(r.Context(), convKey, msg, resp.Reply)
+			if !resp.SkipHistory {
+				store.AppendHistoryWithPhotos(r.Context(), convKey, msg, resp.Reply, len(resp.PhotoIDs))
+			}
 			store.RecordSeenPhotos(r.Context(), convKey, resp.PhotoIDs)
 		}
 
