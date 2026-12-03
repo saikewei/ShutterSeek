@@ -438,6 +438,7 @@ import {
   photoOriginalUrl,
   photoThumbUrl,
   prettyJSON,
+  traceUniqueKey,
   waterfallBarStyle,
   type AgentTraceRecord,
   type AgentTraceStep,
@@ -455,7 +456,7 @@ const copiedKey = ref('')
 
 // Expand vision & inspect_photos steps automatically when switching traces so insights pop out cleanly.
 watch(
-  () => props.trace.id,
+  () => traceUniqueKey(props.trace),
   () => {
     const initial: Record<number, boolean> = {}
     for (const st of props.trace.steps || []) {

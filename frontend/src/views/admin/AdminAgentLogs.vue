@@ -149,10 +149,10 @@
         <p class="text-[11px] text-ink-3 px-1 pb-1 tabular-nums">匹配 {{ total }} 条（最多保留最近 200 条）</p>
         <button
           v-for="item in items"
-          :key="item.id"
+          :key="traceUniqueKey(item)"
           type="button"
           class="w-full text-left rounded-xl border p-3 transition-colors"
-          :class="selectedId === item.id
+          :class="selectedKey === traceUniqueKey(item)
             ? 'bg-surface border-accent'
             : 'bg-raised border-line hover:border-line-strong hover:bg-white/[0.02]'"
           @click="selectTrace(item)"
@@ -209,6 +209,7 @@ import {
   formatDuration,
   formatTokens,
   formatTraceTime,
+  traceUniqueKey,
   type AgentTraceRecord,
   type AgentTraceSummary,
 } from '@/api/agentTraces'
@@ -239,7 +240,7 @@ const statusFilter = ref('')
 const keyword = ref('')
 const autoRefresh = ref(false)
 
-const selectedId = ref<string | null>(null)
+const selectedKey = ref<string | null>(null)
 const mobileDetailOpen = ref(false)
 
 let refreshTimer: number | null = null
@@ -258,7 +259,7 @@ const statusOptions = [
 
 const selectedTrace = computed<AgentTraceRecord | null>(() => {
   if (items.value.length === 0) return null
-  return items.value.find((it) => it.id === selectedId.value) || items.value[0]
+  return items.value.find((it) => traceUniqueKey(it) === selectedKey.value) || items.value[0]
 })
 
 const promptShare = computed(() => {
@@ -295,10 +296,10 @@ async function load() {
     total.value = data.total || 0
     summary.value = data.summary || { ...emptySummary }
     redisOK.value = data.redis_ok
-    if (items.value.length > 0 && (!selectedId.value || !items.value.some((it) => it.id === selectedId.value))) {
-      selectedId.value = items.value[0].id
+    if (items.value.length > 0 && (!selectedKey.value || !items.value.some((it) => traceUniqueKey(it) === selectedKey.value))) {
+      selectedKey.value = traceUniqueKey(items.value[0])
     } else if (items.value.length === 0) {
-      selectedId.value = null
+      selectedKey.value = null
       mobileDetailOpen.value = false
     }
   } catch {
@@ -319,7 +320,7 @@ function setStatus(next: string) {
 }
 
 function selectTrace(item: AgentTraceRecord) {
-  selectedId.value = item.id
+  selectedKey.value = traceUniqueKey(item)
   mobileDetailOpen.value = true
 }
 

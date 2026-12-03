@@ -5,6 +5,7 @@ import {
   formatTokens,
   parseVisionInspection,
   prettyJSON,
+  traceUniqueKey,
   waterfallBarStyle,
 } from './agentTraces'
 
@@ -67,5 +68,25 @@ describe('agentTraces helpers', () => {
   it('pretty-prints JSON strings and falls back safely for invalid JSON', () => {
     expect(prettyJSON('{"a":1}')).toBe('{\n  "a": 1\n}')
     expect(prettyJSON('not-json')).toBe('not-json')
+  })
+
+  it('builds distinct selection keys for legacy traces with duplicate turn IDs', () => {
+    const a = traceUniqueKey({
+      id: 'turn-1',
+      started_at: '2026-12-03T15:56:00+08:00',
+      finished_at: '2026-12-03T15:56:07+08:00',
+      conv_key: 'dm:1001',
+      duration_ms: 7000,
+      total_tokens: 1000,
+    })
+    const b = traceUniqueKey({
+      id: 'turn-1',
+      started_at: '2026-12-03T16:16:00+08:00',
+      finished_at: '2026-12-03T16:16:02+08:00',
+      conv_key: 'dm:1001',
+      duration_ms: 2000,
+      total_tokens: 500,
+    })
+    expect(a).not.toBe(b)
   })
 })
