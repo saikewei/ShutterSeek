@@ -10,6 +10,7 @@ import Login from './views/Login.vue'
 import InviteRedeem from './views/InviteRedeem.vue'
 import AdminInvites from './views/AdminInvites.vue'
 import AdminLogs from './views/AdminLogs.vue'
+import AdminAgentLogs from './views/admin/AdminAgentLogs.vue'
 import AdminHome from './views/admin/AdminHome.vue'
 import AdminStatus from './views/admin/AdminStatus.vue'
 import UploadPage from './views/UploadPage.vue'
@@ -37,6 +38,7 @@ const routes = [
   { path: '/admin/status', component: AdminStatus, meta: { adminOnly: true } },
   { path: '/admin/invites', component: AdminInvites, meta: { adminOnly: true } },
   { path: '/admin/logs', component: AdminLogs, meta: { adminOnly: true } },
+  { path: '/admin/agent-logs', component: AdminAgentLogs, meta: { adminOnly: true } },
 ]
 
 const router = createRouter({

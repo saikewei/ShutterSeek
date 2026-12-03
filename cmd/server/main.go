@@ -124,11 +124,19 @@ func main() {
 	embedder := service.NewCachedEmbedder(rawEmbedder, rdb)
 	searchSvc := service.NewSearchService(gormDB, embedder, cfg.Embed.MaxText)
 	statsSvc := service.NewStatsService(gormDB, pool, rdb, rawEmbedder)
+	agentTraceSvc := service.NewAgentTraceService(rdb)
+	botSvc := service.NewBotService(gormDB, cache, searchSvc, albumSvc, photoSvc, origSvc, cfg.Thumbnail.OutputDir)
+	if cfg.Bot.Enabled() {
+		log.Printf("✓ Bot API: enabled (public=%t, admin=%t)", cfg.Bot.PublicToken != "", cfg.Bot.AdminToken != "")
+	} else {
+		log.Printf("⚠ Bot API disabled (no SHUTTERSEEK_BOT_*_TOKEN set)")
+	}
 	h := &handler.Handler{
 		Pool: pool, Redis: rdb, DB: gormDB,
 		OrigSvc: origSvc, AlbumSvc: albumSvc, AuthSvc: authSvc,
 		SearchSvc: searchSvc, UploadSvc: uploadSvc, PhotoSvc: photoSvc,
-		StatsSvc: statsSvc, ThumbnailsDir: cfg.Thumbnail.OutputDir,
+		StatsSvc: statsSvc, AgentTraceSvc: agentTraceSvc, BotCfg: cfg.Bot, BotSvc: botSvc,
+		ThumbnailsDir: cfg.Thumbnail.OutputDir,
 	}
 	if os.Getenv("SHUTTERSEEK_CREATIONS_ENABLED") == "true" {
 		address := os.Getenv("SHUTTERSEEK_AGENT_ADDRESS")

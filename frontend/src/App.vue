@@ -97,6 +97,14 @@
             邀请
           </router-link>
           <router-link
+            to="/admin/agent-logs"
+            class="relative block px-4 py-2 text-sm transition-colors duration-150 rounded-r-md"
+            :class="$route.path === '/admin/agent-logs' ? 'text-ink font-semibold bg-accent-soft' : 'text-ink-2 hover:text-ink hover:bg-white/5'"
+          >
+            <span v-if="$route.path === '/admin/agent-logs'" class="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"></span>
+            Agent 日志
+          </router-link>
+          <router-link
             to="/admin/logs"
             class="relative block px-4 py-2 text-sm transition-colors duration-150 rounded-r-md"
             :class="$route.path === '/admin/logs' ? 'text-ink font-semibold bg-accent-soft' : 'text-ink-2 hover:text-ink hover:bg-white/5'"

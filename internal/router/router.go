@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -84,12 +85,26 @@ func Setup(h *handler.Handler, thumbDir, modelsDir string) *gin.Engine {
 			// not a resource of its own, and the flat group prefix would
 			// otherwise expose it as the very generic /api/v1/stats.
 			admin.GET("/admin/stats", h.AdminStats)
+			admin.GET("/admin/agent-traces", h.AdminAgentTraces)
 			admin.GET("/photos/range", h.PhotoRange)
 			admin.POST("/photos/upload", h.Upload)
 			admin.POST("/photos/upload/batch", h.UploadBatch)
 		}
 	}
 	r.GET("/api/health", h.Health)
+
+	// Read-only machine/bot REST + MCP routes (isolated bearer token auth).
+	bot := r.Group("/api/v1/bot")
+	bot.Use(middleware.BotAuthRequired(h.BotCfg))
+	{
+		bot.Any("/mcp", h.BotMCPHandler())
+		bot.POST("/photos/query", h.BotQueryPhotos)
+		bot.GET("/photos/:id", h.BotGetPhoto)
+		bot.GET("/photos/:id/original", h.BotPhotoOriginal)
+		bot.GET("/photos/:id/thumbnail", h.BotPhotoThumbnail)
+		bot.GET("/albums", h.BotListAlbums)
+		bot.GET("/dates", h.BotDates)
+	}
 
 	// Client inference model with a long cache lifetime.
 	r.GET("/models/vision_encoder/model.onnx", func(c *gin.Context) {
@@ -112,21 +127,33 @@ func Setup(h *handler.Handler, thumbDir, modelsDir string) *gin.Engine {
 
 	// SPA frontend
 	frontendDir := "frontend/dist"
+	frontendExists := false
 	if _, err := os.Stat(frontendDir); err == nil {
+		frontendExists = true
 		r.StaticFile("/", frontendDir+"/index.html")
 		r.Static("/assets", frontendDir+"/assets")
 		r.Static("/favicon.ico", frontendDir+"/favicon.ico")
-		// onnxruntime-web 的 wasm/mjs（构建时从 public/ort 拷贝进 dist/ort）
+		// onnxruntime-web wasm/mjs assets copied from public/ort into dist/ort at build time.
 		ortDir := filepath.Join(frontendDir, "ort")
 		if _, err := os.Stat(ortDir); err == nil {
 			r.Static("/ort", ortDir)
 			log.Printf("✓ ORT wasm: %s", ortDir)
 		}
-		r.NoRoute(func(c *gin.Context) {
-			c.File(frontendDir + "/index.html")
-		})
 		log.Printf("✓ Frontend: %s", frontendDir)
 	}
+
+	r.NoRoute(func(c *gin.Context) {
+		p := c.Request.URL.Path
+		if strings.HasPrefix(p, "/api/") || p == "/api" {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		if frontendExists {
+			c.File(frontendDir + "/index.html")
+			return
+		}
+		c.Status(http.StatusNotFound)
+	})
 
 	return r
 }

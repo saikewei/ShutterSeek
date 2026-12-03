@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+
 	"shutterseek/internal/model"
 )
 
@@ -199,6 +203,64 @@ func TestSearchQueryValidation(t *testing.T) {
 	}
 	if emb.lastText != "abcd" {
 		t.Fatalf("truncated query = %q, want abcd", emb.lastText)
+	}
+
+	if _, err := svc.Query(context.Background(), SearchQuery{Query: "sea", Sort: SearchSortRecent}); !errors.Is(err, ErrInvalidSort) {
+		t.Fatalf("sort=recent with query err = %v, want ErrInvalidSort", err)
+	}
+	if _, err := svc.Query(context.Background(), SearchQuery{Sort: "bogus"}); !errors.Is(err, ErrInvalidSort) {
+		t.Fatalf("unknown sort err = %v, want ErrInvalidSort", err)
+	}
+}
+
+func TestSearchQueryRecentAndRandom(t *testing.T) {
+	sqldb, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer sqldb.Close()
+
+	gdb, err := gorm.Open(postgres.New(postgres.Config{Conn: sqldb}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("gorm open: %v", err)
+	}
+	svc := NewSearchService(gdb, nil, 200)
+	taken := time.Date(2020, 7, 1, 18, 0, 0, 0, cstZone)
+
+	// recent without narrow filters works and uses ORDER BY p.taken_at DESC.
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM photos p WHERE`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(12))
+	mock.ExpectQuery(`SELECT p\.\*, 0::double precision AS score\s+FROM photos p\s+WHERE TRUE AND p\.id IN`).
+		WithArgs(10).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "file_path", "taken_at", "score"}).
+			AddRow(int64(42), "2020/a.jpg", taken, 0.0))
+
+	res, err := svc.Query(context.Background(), SearchQuery{Role: "guest", Sort: SearchSortRecent, Limit: 10})
+	if err != nil {
+		t.Fatalf("recent query err = %v", err)
+	}
+	if res.Meta.Strategy != SearchStrategyRecent || res.Meta.ScopeTotal != 12 || len(res.Items) != 1 || res.Items[0].ID != 42 {
+		t.Fatalf("unexpected recent result: %+v", res)
+	}
+
+	// random uses CTE with ORDER BY random().
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM photos p WHERE`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
+	mock.ExpectQuery(`WITH picked AS \(\s+SELECT p\.id\s+FROM photos p\s+WHERE TRUE\s+ORDER BY random\(\)\s+LIMIT \$1\s+\)`).
+		WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "file_path", "taken_at", "score"}).
+			AddRow(int64(7), "2021/b.jpg", taken, 0.0))
+
+	res2, err := svc.Query(context.Background(), SearchQuery{Role: "admin", Sort: SearchSortRandom, Limit: 3})
+	if err != nil {
+		t.Fatalf("random query err = %v", err)
+	}
+	if res2.Meta.Strategy != SearchStrategyRandom || len(res2.Items) != 1 || res2.Items[0].ID != 7 {
+		t.Fatalf("unexpected random result: %+v", res2)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
 	}
 }
 

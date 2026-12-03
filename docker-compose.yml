@@ -41,6 +41,9 @@ services:
       SHUTTERSEEK_CLOUD_EMBED_KEY: ${SHUTTERSEEK_CLOUD_EMBED_KEY:-}
       SHUTTERSEEK_CLOUD_EMBED_MODEL: ${SHUTTERSEEK_CLOUD_EMBED_MODEL:-BAAI/bge-m3}
       SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS: ${SHUTTERSEEK_CLOUD_EMBED_TIMEOUT_MS:-5000}
+      # Read-only bot REST/MCP tokens (empty disables /api/v1/bot/*)
+      SHUTTERSEEK_BOT_PUBLIC_TOKEN: ${BOT_PUBLIC_TOKEN:-}
+      SHUTTERSEEK_BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN:-}
     healthcheck:
       test:
         - CMD-SHELL
@@ -105,6 +108,60 @@ services:
     networks:
       - shutterseek-internal
       - agent-egress
+
+  qqbot:
+    image: ${IMAGE_REGISTRY:-ghcr.io/saikewei}/shutterseek-qqbot:${IMAGE_TAG:-latest}
+    container_name: shutterseek-qqbot
+    profiles: ["qqbot"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QQBOT_PORT:-8090}:8090"
+    environment:
+      SHUTTERSEEK_QQBOT_ENABLED: ${SHUTTERSEEK_QQBOT_ENABLED:-false}
+      QQBOT_PORT: "8090"
+      QQBOT_SHUTTERSEEK_URL: http://shutterseek:8080
+      SHUTTERSEEK_BOT_PUBLIC_TOKEN: ${BOT_PUBLIC_TOKEN:-}
+      SHUTTERSEEK_BOT_ADMIN_TOKEN: ${BOT_ADMIN_TOKEN:-}
+      QQBOT_LLM_BASE_URL: ${QQBOT_LLM_BASE_URL:-https://api.deepseek.com}
+      QQBOT_LLM_API_KEY: ${QQBOT_LLM_API_KEY:-}
+      QQBOT_LLM_MODEL: ${QQBOT_LLM_MODEL:-deepseek-chat}
+      QQBOT_LLM_TIMEOUT_SEC: ${QQBOT_LLM_TIMEOUT_SEC:-60}
+      QQBOT_MAX_STEPS: ${QQBOT_MAX_STEPS:-16}
+      QQBOT_ONEBOT_TOKEN: ${QQBOT_ONEBOT_TOKEN:-}
+      QQBOT_ALLOWED_GROUPS: ${QQBOT_ALLOWED_GROUPS:-}
+      QQBOT_OWNER_IDS: ${QQBOT_OWNER_IDS:-}
+      QQBOT_ALLOW_PUBLIC_DM: ${QQBOT_ALLOW_PUBLIC_DM:-false}
+      QQBOT_TRIGGER_PREFIX: ${QQBOT_TRIGGER_PREFIX:-}
+      QQBOT_MAX_PHOTOS: ${QQBOT_MAX_PHOTOS:-6}
+      QQBOT_FORWARD_THRESHOLD: ${QQBOT_FORWARD_THRESHOLD:-5}
+      QQBOT_PROGRESS_DELAY_SEC: ${QQBOT_PROGRESS_DELAY_SEC:-12}
+      QQBOT_RATE_LIMIT_PER_MIN: ${QQBOT_RATE_LIMIT_PER_MIN:-10}
+      QQBOT_MEDIA_MODE: ${QQBOT_MEDIA_MODE:-url}
+      QQBOT_MEDIA_BASE_URL: ${QQBOT_MEDIA_BASE_URL:-http://shutterseek-qqbot:8090}
+      QQBOT_MEDIA_TTL_SEC: ${QQBOT_MEDIA_TTL_SEC:-90}
+      QQBOT_REDIS_HOST: ${REDIS_HOST:-redis_redis-stack-1}
+      QQBOT_REDIS_PORT: ${REDIS_PORT:-6379}
+      QQBOT_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      QQBOT_REDIS_DB: ${REDIS_DB:-2}
+      QQBOT_DEBUG_TOKEN: ${QQBOT_DEBUG_TOKEN:-}
+    depends_on:
+      shutterseek:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    mem_limit: 256m
+    cpus: "1.0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - shutterseek-internal
 
 networks:
   default:

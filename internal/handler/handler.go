@@ -11,6 +11,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"shutterseek/internal/config"
 	"shutterseek/internal/service"
 )
 
@@ -30,8 +31,11 @@ type Handler struct {
 	SearchSvc   *service.SearchService
 	UploadSvc   *service.UploadService
 	PhotoSvc    *service.PhotoService
-	StatsSvc    *service.StatsService
-	CreationSvc *service.CreationService
+	StatsSvc      *service.StatsService
+	CreationSvc   *service.CreationService
+	AgentTraceSvc *service.AgentTraceService
+	BotCfg        config.BotConfig
+	BotSvc      *service.BotService
 	// ThumbnailsDir is where {id}.webp files live; Thumbnail serves them from
 	// inside the authenticated group.
 	ThumbnailsDir string

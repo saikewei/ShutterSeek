@@ -28,6 +28,7 @@ import (
 var (
 	ErrEmptyQuery       = errors.New("empty query")
 	ErrInvalidDateRange = errors.New("invalid date range")
+	ErrInvalidSort      = errors.New("invalid sort")
 	ErrEmbedUnavailable = errors.New("embed service unavailable")
 	ErrEmbedInvalid     = errors.New("embed service invalid response")
 )
@@ -44,8 +45,15 @@ const (
 	hnswDefaultMaxScanTuple = 20000
 	schemaRecheckInterval   = time.Minute
 
+	SearchSortRelevance = "relevance"
+	SearchSortSample    = "sample"
+	SearchSortRecent    = "recent"
+	SearchSortRandom    = "random"
+
 	SearchStrategyEmptyScope   = "empty_scope"
 	SearchStrategyTimeSample   = "time_sample"
+	SearchStrategyRecent       = "recent"
+	SearchStrategyRandom       = "random"
 	SearchStrategyExactHalfvec = "exact_halfvec"
 	SearchStrategyHNSWPublicHV = "hnsw_public_hv"
 	SearchStrategyHNSWAllHV    = "hnsw_all_hv"
@@ -245,6 +253,7 @@ type SearchQuery struct {
 	From       *time.Time // Inclusive lower bound on taken_at.
 	To         *time.Time // Exclusive upper bound on taken_at.
 	ExcludeIDs []int64
+	Sort       string
 	Limit      int
 	MinScore   float64
 	Diversify  bool
@@ -496,14 +505,31 @@ func (s *SearchService) Query(ctx context.Context, req SearchQuery) (*SearchResu
 	excludeIDs := normalizeIDList(req.ExcludeIDs)
 	publicOnly := req.PublicOnly || req.Role == "guest"
 	limit := clampSearchLimit(req.Limit)
+	sortMode := strings.ToLower(strings.TrimSpace(req.Sort))
 	hasNarrowFilter := len(albumIDs) > 0 || req.From != nil || req.To != nil || len(excludeIDs) > 0
 
-	if q == "" && !hasNarrowFilter {
-		return nil, ErrEmptyQuery
-	}
-
-	if q == "" {
-		res, err := s.queryTimeSample(ctx, publicOnly, albumIDs, req.From, req.To, excludeIDs, limit)
+	if q != "" {
+		if sortMode != "" && sortMode != SearchSortRelevance {
+			return nil, ErrInvalidSort
+		}
+	} else {
+		var res *SearchResult
+		var err error
+		switch sortMode {
+		case "", SearchSortRelevance:
+			if !hasNarrowFilter {
+				return nil, ErrEmptyQuery
+			}
+			res, err = s.queryTimeSample(ctx, publicOnly, albumIDs, req.From, req.To, excludeIDs, limit)
+		case SearchSortSample:
+			res, err = s.queryTimeSample(ctx, publicOnly, albumIDs, req.From, req.To, excludeIDs, limit)
+		case SearchSortRecent:
+			res, err = s.queryRecent(ctx, publicOnly, albumIDs, req.From, req.To, excludeIDs, limit)
+		case SearchSortRandom:
+			res, err = s.queryRandom(ctx, publicOnly, albumIDs, req.From, req.To, excludeIDs, limit)
+		default:
+			return nil, ErrInvalidSort
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -891,6 +917,31 @@ func (s *SearchService) queryLegacy(
 	return &SearchResult{Items: items, Meta: meta}, nil
 }
 
+func (s *SearchService) legacyScopeCountOrEmpty(
+	db *gorm.DB,
+	publicOnly bool,
+	whereSQL string,
+	whereArgs []any,
+) (int64, *SearchResult, error) {
+	var scopeTotal int64
+	if err := db.Raw("SELECT COUNT(*) FROM photos p WHERE "+whereSQL, whereArgs...).Scan(&scopeTotal).Error; err != nil {
+		return 0, nil, err
+	}
+	if scopeTotal == 0 {
+		minD, maxD := s.visibleDateRangeLegacy(db, publicOnly)
+		return 0, &SearchResult{
+			Items: []SearchItem{},
+			Meta: SearchMeta{
+				Strategy:       SearchStrategyEmptyScope,
+				ScopeTotal:     0,
+				VisibleDateMin: minD,
+				VisibleDateMax: maxD,
+			},
+		}, nil
+	}
+	return scopeTotal, nil, nil
+}
+
 // queryTimeSample returns evenly-spaced photos across a filtered scope when no
 // text query is provided (e.g., pure date-range or album retrieval).
 func (s *SearchService) queryTimeSample(
@@ -904,21 +955,9 @@ func (s *SearchService) queryTimeSample(
 	db := quietSearchDB(s.DB, ctx)
 	whereSQL, whereArgs := buildLegacyWhere(publicOnly, albumIDs, from, to, excludeIDs)
 
-	var scopeTotal int64
-	if err := db.Raw("SELECT COUNT(*) FROM photos p WHERE "+whereSQL, whereArgs...).Scan(&scopeTotal).Error; err != nil {
-		return nil, err
-	}
-	if scopeTotal == 0 {
-		minD, maxD := s.visibleDateRangeLegacy(db, publicOnly)
-		return &SearchResult{
-			Items: []SearchItem{},
-			Meta: SearchMeta{
-				Strategy:       SearchStrategyEmptyScope,
-				ScopeTotal:     0,
-				VisibleDateMin: minD,
-				VisibleDateMax: maxD,
-			},
-		}, nil
+	scopeTotal, empty, err := s.legacyScopeCountOrEmpty(db, publicOnly, whereSQL, whereArgs)
+	if err != nil || empty != nil {
+		return empty, err
 	}
 
 	sql := `WITH ordered AS (
@@ -950,6 +989,97 @@ func (s *SearchService) queryTimeSample(
 		Items: items,
 		Meta: SearchMeta{
 			Strategy:   SearchStrategyTimeSample,
+			ScopeTotal: scopeTotal,
+		},
+	}, nil
+}
+
+// queryRecent returns the newest photos within the filtered scope.
+func (s *SearchService) queryRecent(
+	ctx context.Context,
+	publicOnly bool,
+	albumIDs []int64,
+	from, to *time.Time,
+	excludeIDs []int64,
+	limit int,
+) (*SearchResult, error) {
+	db := quietSearchDB(s.DB, ctx)
+	whereSQL, whereArgs := buildLegacyWhere(publicOnly, albumIDs, from, to, excludeIDs)
+
+	scopeTotal, empty, err := s.legacyScopeCountOrEmpty(db, publicOnly, whereSQL, whereArgs)
+	if err != nil || empty != nil {
+		return empty, err
+	}
+
+	sql := `SELECT p.*, 0::double precision AS score
+	FROM photos p
+	WHERE ` + whereSQL + `
+	ORDER BY p.taken_at DESC NULLS LAST, p.id DESC
+	LIMIT ?`
+
+	args := make([]any, 0, len(whereArgs)+1)
+	args = append(args, whereArgs...)
+	args = append(args, limit)
+
+	var items []SearchItem
+	if err := db.Raw(sql, args...).Scan(&items).Error; err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []SearchItem{}
+	}
+	return &SearchResult{
+		Items: items,
+		Meta: SearchMeta{
+			Strategy:   SearchStrategyRecent,
+			ScopeTotal: scopeTotal,
+		},
+	}, nil
+}
+
+// queryRandom returns randomly picked photos within the filtered scope.
+func (s *SearchService) queryRandom(
+	ctx context.Context,
+	publicOnly bool,
+	albumIDs []int64,
+	from, to *time.Time,
+	excludeIDs []int64,
+	limit int,
+) (*SearchResult, error) {
+	db := quietSearchDB(s.DB, ctx)
+	whereSQL, whereArgs := buildLegacyWhere(publicOnly, albumIDs, from, to, excludeIDs)
+
+	scopeTotal, empty, err := s.legacyScopeCountOrEmpty(db, publicOnly, whereSQL, whereArgs)
+	if err != nil || empty != nil {
+		return empty, err
+	}
+
+	sql := `WITH picked AS (
+		SELECT p.id
+		FROM photos p
+		WHERE ` + whereSQL + `
+		ORDER BY random()
+		LIMIT ?
+	)
+	SELECT p.*, 0::double precision AS score
+	FROM picked k
+	JOIN photos p ON p.id = k.id`
+
+	args := make([]any, 0, len(whereArgs)+1)
+	args = append(args, whereArgs...)
+	args = append(args, limit)
+
+	var items []SearchItem
+	if err := db.Raw(sql, args...).Scan(&items).Error; err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []SearchItem{}
+	}
+	return &SearchResult{
+		Items: items,
+		Meta: SearchMeta{
+			Strategy:   SearchStrategyRandom,
 			ScopeTotal: scopeTotal,
 		},
 	}, nil

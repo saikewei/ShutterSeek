@@ -102,3 +102,25 @@ func TestUploadAndModelDirsFromEnv(t *testing.T) {
 		t.Fatalf("model dir = %q", cfg.Model.Dir)
 	}
 }
+
+func TestBotConfigFromEnv(t *testing.T) {
+	t.Setenv("SHUTTERSEEK_BOT_PUBLIC_TOKEN", "")
+	t.Setenv("SHUTTERSEEK_BOT_ADMIN_TOKEN", "")
+	cfg, err := Load(writeMinimalConfig(t))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Bot.Enabled() {
+		t.Fatal("expected Bot.Enabled() == false by default")
+	}
+
+	t.Setenv("SHUTTERSEEK_BOT_PUBLIC_TOKEN", " pub-secret ")
+	t.Setenv("SHUTTERSEEK_BOT_ADMIN_TOKEN", " adm-secret ")
+	cfg2, err := Load(writeMinimalConfig(t))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg2.Bot.Enabled() || cfg2.Bot.PublicToken != "pub-secret" || cfg2.Bot.AdminToken != "adm-secret" {
+		t.Fatalf("unexpected bot config: %+v", cfg2.Bot)
+	}
+}

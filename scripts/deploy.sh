@@ -13,12 +13,15 @@ compose() {
 docker compose up --help | grep -q -- --wait-timeout || {
   echo "Docker Compose with health waiting is required" >&2; exit 1;
 }
-configuration=$(compose --profile creations --profile local-embed config)
+configuration=$(compose --profile creations --profile local-embed --profile qqbot config)
 enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_CREATIONS_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
 case "$enabled" in true|false) ;; *) echo "Cannot resolve production creation switch" >&2; exit 1;; esac
 local_embed=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_LOCAL_EMBED_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
 if [ -z "$local_embed" ]; then local_embed=false; fi
 case "$local_embed" in true|false) ;; *) echo "Cannot resolve production local embedding switch" >&2; exit 1;; esac
+qqbot_enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_QQBOT_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
+if [ -z "$qqbot_enabled" ]; then qqbot_enabled=false; fi
+case "$qqbot_enabled" in true|false) ;; *) echo "Cannot resolve production qqbot switch" >&2; exit 1;; esac
 profiles=""
 services="shutterseek"
 if [ "$local_embed" = true ]; then
@@ -34,6 +37,17 @@ if [ "$enabled" = true ]; then
     profiles="creations"
   fi
   services="$services agent"
+fi
+if [ "$qqbot_enabled" = true ]; then
+  qqbot_llm=$(printf '%s\n' "$configuration" | awk '$1=="QQBOT_LLM_API_KEY:" {value=$0; sub(/^[^:]*:[[:space:]]*/,"",value); gsub(/["\047]/,"",value); if (length(value)>0 && value!="null") print "yes"; exit}')
+  qqbot_tok=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_BOT_PUBLIC_TOKEN:" {value=$0; sub(/^[^:]*:[[:space:]]*/,"",value); gsub(/["\047]/,"",value); if (length(value)>0 && value!="null") print "yes"; exit}')
+  [ "$qqbot_llm" = yes ] && [ "$qqbot_tok" = yes ] || { echo "Production qqbot configuration is missing" >&2; exit 1; }
+  if [ -n "$profiles" ]; then
+    profiles="$profiles,qqbot"
+  else
+    profiles="qqbot"
+  fi
+  services="$services qqbot"
 fi
 if [ -n "$profiles" ]; then
   export COMPOSE_PROFILES="$profiles"

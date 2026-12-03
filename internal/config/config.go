@@ -19,6 +19,18 @@ type Config struct {
 	Embed     EmbedConfig     `yaml:"embed"`
 	Upload    UploadConfig    `yaml:"upload"`
 	Model     ModelConfig     `yaml:"model"`
+	Bot       BotConfig       `yaml:"-"`
+}
+
+// BotConfig holds static bearer tokens for the read-only bot API and MCP server.
+// Tokens must be supplied via environment variables and never stored in config.yaml.
+type BotConfig struct {
+	PublicToken string `yaml:"-"`
+	AdminToken  string `yaml:"-"`
+}
+
+func (b BotConfig) Enabled() bool {
+	return strings.TrimSpace(b.PublicToken) != "" || strings.TrimSpace(b.AdminToken) != ""
 }
 
 type EmbedConfig struct {
@@ -249,6 +261,12 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("SHUTTERSEEK_MODELS_DIR"); v != "" {
 		cfg.Model.Dir = v
+	}
+	if v := os.Getenv("SHUTTERSEEK_BOT_PUBLIC_TOKEN"); v != "" {
+		cfg.Bot.PublicToken = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("SHUTTERSEEK_BOT_ADMIN_TOKEN"); v != "" {
+		cfg.Bot.AdminToken = strings.TrimSpace(v)
 	}
 }
 
