@@ -20,8 +20,9 @@ const (
 
 // Turn represents a single user/assistant conversation exchange stored for context.
 type Turn struct {
-	User      string `json:"user"`
-	Assistant string `json:"assistant"`
+	User       string `json:"user"`
+	Assistant  string `json:"assistant"`
+	PhotoCount int    `json:"photo_count,omitempty"`
 }
 
 // Store persists conversation history, seen photo IDs, and rate-limit counters
@@ -218,8 +219,13 @@ func (s *Store) History(ctx context.Context, convKey string) []Turn {
 
 // AppendHistory appends a conversation turn and retains the most recent maxTurns exchanges.
 func (s *Store) AppendHistory(ctx context.Context, convKey, userMsg, assistantMsg string) {
+	s.AppendHistoryWithPhotos(ctx, convKey, userMsg, assistantMsg, 0)
+}
+
+// AppendHistoryWithPhotos appends a conversation turn with delivered photo count and retains the most recent maxTurns exchanges.
+func (s *Store) AppendHistoryWithPhotos(ctx context.Context, convKey, userMsg, assistantMsg string, photoCount int) {
 	turns := s.History(ctx, convKey)
-	turns = append(turns, Turn{User: userMsg, Assistant: assistantMsg})
+	turns = append(turns, Turn{User: userMsg, Assistant: assistantMsg, PhotoCount: photoCount})
 	if len(turns) > maxTurns {
 		turns = turns[len(turns)-maxTurns:]
 	}

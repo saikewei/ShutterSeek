@@ -282,7 +282,9 @@ func (s *Server) handleMessage(ctx context.Context, evt Event) {
 	}
 
 	if s.store != nil {
-		s.store.AppendHistory(ctx, convKey, text, resp.Reply)
+		if !resp.SkipHistory {
+			s.store.AppendHistoryWithPhotos(ctx, convKey, text, resp.Reply, len(resp.PhotoIDs))
+		}
 		s.store.RecordSeenPhotos(ctx, convKey, resp.PhotoIDs)
 	}
 

@@ -34,10 +34,13 @@ type ChatRequest struct {
 	OnProgress   func(stage string)
 }
 
+const guardFallbackReply = "刚才找图时出了点小岔子，照片没能正常发出去。麻烦再发一次你想找的画面，照片姬重新帮你搜～"
+
 // ChatResponse returns the LLM reply text and queued original photo IDs.
 type ChatResponse struct {
-	Reply    string
-	PhotoIDs []int64
+	Reply       string
+	PhotoIDs    []int64
+	SkipHistory bool
 }
 
 type agentOptions struct {
@@ -174,17 +177,10 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	collector := NewDeliveryCollector(a.maxPhotos)
 	reqCtx = WithCollector(reqCtx, collector)
 
-	msgs := make([]*schema.Message, 0, 2+len(req.History)*2)
-	msgs = append(msgs, schema.SystemMessage(a.buildSystemPrompt(scope, req.SeenPhotoIDs)))
-	for _, turn := range req.History {
-		if strings.TrimSpace(turn.User) != "" {
-			msgs = append(msgs, schema.UserMessage(turn.User))
-		}
-		if strings.TrimSpace(turn.Assistant) != "" {
-			msgs = append(msgs, schema.AssistantMessage(turn.Assistant, nil))
-		}
+	msgs := []*schema.Message{
+		schema.SystemMessage(a.buildSystemPrompt(scope, req.SeenPhotoIDs)),
+		schema.UserMessage(formatUserPromptWithHistory(req.History, req.UserMessage)),
 	}
-	msgs = append(msgs, schema.UserMessage(req.UserMessage))
 
 	tracer := newTurnTracer(req.ConvKey, scope, a.logf)
 	tracer.onProgress = req.OnProgress
@@ -207,14 +203,69 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 		reply = stripMarkdown(outMsg.Content)
 	}
 	ids := collector.PhotoIDs()
+	skipHistory := false
+	if len(ids) == 0 && looksLikeUndeliveredPhotoReply(reply) {
+		tracer.logf("[agent %s] guard triggered: reply claimed photos without deliver_photos, retrying", tracer.id)
+		retryMsgs := make([]*schema.Message, 0, len(msgs)+2)
+		retryMsgs = append(retryMsgs, msgs...)
+		retryMsgs = append(retryMsgs,
+			schema.AssistantMessage(reply, nil),
+			schema.UserMessage("系统校验提醒：你刚才的回复声称已经挑选或发送了照片，但你并未调用 deliver_photos，实际发出照片数量为 0，用户看不到任何图片。如果你要给用户发照片，请立即调用 search_photos/list_albums 等工具检索，并调用 deliver_photos(photo_ids=[...]) 实际发出照片后再回复；如果确实找不到或需要婉拒，请如实说明，不要编造照片描述。"),
+		)
+		retryOut, retryErr := a.reactAgent.Generate(
+			reqCtx,
+			retryMsgs,
+			flowagent.WithComposeOptions(compose.WithCallbacks(tracer.handler())),
+		)
+		if retryErr == nil && retryOut != nil {
+			reply = stripMarkdown(retryOut.Content)
+		}
+		ids = collector.PhotoIDs()
+		if len(ids) == 0 && (retryErr != nil || looksLikeUndeliveredPhotoReply(reply)) {
+			tracer.logf("[agent %s] guard fallback: still no delivered photos after retry (err=%v)", tracer.id, retryErr)
+			reply = guardFallbackReply
+			skipHistory = true
+		}
+	}
 	if reply == "" && len(ids) > 0 {
 		reply = fmt.Sprintf("找到 %d 张相关照片，这就发给你。", len(ids))
 	}
 	tracer.logDone(ids, reply, nil)
 	return ChatResponse{
-		Reply:    reply,
-		PhotoIDs: ids,
+		Reply:       reply,
+		PhotoIDs:    ids,
+		SkipHistory: skipHistory,
 	}, nil
+}
+
+func formatUserPromptWithHistory(history []state.Turn, currentMsg string) string {
+	turns := make([]state.Turn, 0, len(history))
+	for _, t := range history {
+		if strings.TrimSpace(t.User) != "" || strings.TrimSpace(t.Assistant) != "" {
+			turns = append(turns, t)
+		}
+	}
+	if len(turns) == 0 {
+		return currentMsg
+	}
+
+	var b strings.Builder
+	b.WriteString("以下是本会话近期对话记录（仅用于理解“换一批/再看看”等指代上下文；每轮新的找图请求都必须重新调用工具检索并调用 deliver_photos 发图，严禁直接模仿历史回复编造照片）：\n")
+	for _, t := range turns {
+		if u := strings.TrimSpace(t.User); u != "" {
+			b.WriteString(fmt.Sprintf("- 用户：%s\n", u))
+		}
+		if a := strings.TrimSpace(t.Assistant); a != "" {
+			if t.PhotoCount > 0 {
+				b.WriteString(fmt.Sprintf("  照片姬（实发%d张）：%s\n", t.PhotoCount, a))
+			} else {
+				b.WriteString(fmt.Sprintf("  照片姬：%s\n", a))
+			}
+		}
+	}
+	b.WriteString("---\n当前用户消息：\n")
+	b.WriteString(currentMsg)
+	return b.String()
 }
 
 func (a *PhotoAgent) currentPrompts() prompts.Config {
@@ -265,7 +316,7 @@ func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 			b.WriteString("5. 多模态识图复核：当用户对具体画面内容、清晰度、构图、人物状态或特定场景有要求，或检索结果相似度接近需要精选时，请调用 inspect_photos(photo_ids=[...], criteria=...) 查看 3-6 张候选缩略图的实际画面，剔除跑题/模糊/闭眼等照片后再挑出最佳结果；若是纯机械需求（如“最近 3 张”“随便来几张”）可直接发图，无需额外识图。\n")
 			nextRule = 6
 		}
-		b.WriteString(fmt.Sprintf("%d. 决定要发出哪些照片后，必须先调用 deliver_photos(photo_ids=[...], caption=...)，再输出简短自然的中文回复；绝不要把 /api/v1/bot/... 等内部链接或 JSON 原样贴给用户，也不要编造未查到的照片。\n", nextRule))
+		b.WriteString(fmt.Sprintf("%d. 决定要发出哪些照片后，必须先调用 deliver_photos(photo_ids=[...], caption=...)，再输出简短自然的中文回复；绝不要把 /api/v1/bot/... 等内部链接或 JSON 原样贴给用户，也不要编造未查到的照片。严禁在未调用工具或未调用 deliver_photos 的情况下声称已经翻找、挑选或发送了照片。\n", nextRule))
 		b.WriteString(fmt.Sprintf("%d. 回复格式与事实约束：QQ 客户端不支持渲染 Markdown，严禁使用 **加粗**、*斜体*、`代码`、# 标题、- 列表或 [文本](链接) 等任何 Markdown 语法，只输出纯文本；可以简洁客观地描述你通过识图亲眼看到的画面特征，但对于未经识图查看的照片绝不要编造画面细节。\n", nextRule+1))
 
 		if p.ExtraInstructions != "" {
