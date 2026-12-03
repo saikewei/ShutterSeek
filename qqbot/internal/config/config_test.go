@@ -18,6 +18,7 @@ func TestConfigLoadDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("QQBOT_ALLOWED_GROUPS", "123456, 789012")
 	t.Setenv("QQBOT_OWNER_IDS", "10001")
 	t.Setenv("QQBOT_MAX_PHOTOS", "99")
+	t.Setenv("QQBOT_FORWARD_THRESHOLD", "")
 	t.Setenv("QQBOT_RATE_LIMIT_PER_MIN", "15")
 	t.Setenv("QQBOT_MEDIA_TTL_SEC", "120")
 	t.Setenv("QQBOT_ALLOW_PUBLIC_DM", "true")
@@ -37,6 +38,9 @@ func TestConfigLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	if cfg.MaxPhotosPerReply != 10 {
 		t.Fatalf("MaxPhotosPerReply = %d, want clamped 10", cfg.MaxPhotosPerReply)
+	}
+	if cfg.ForwardThreshold != 5 {
+		t.Fatalf("ForwardThreshold = %d, want default 5", cfg.ForwardThreshold)
 	}
 	if cfg.RateLimitPerMin != 15 || cfg.MediaTTL != 120*time.Second {
 		t.Fatalf("unexpected rate/ttl: %+v", cfg)

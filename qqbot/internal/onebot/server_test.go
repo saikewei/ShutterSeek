@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 		AllowedGroups:     map[int64]bool{111: true},
 		OwnerIDs:          map[int64]bool{777: true},
 		MaxPhotosPerReply: 6,
-		ForwardThreshold:  3,
+		ForwardThreshold:  5,
 		RateLimitPerMin:   10,
 		MediaMode:         "url",
 		MediaBaseURL:      "http://qqbot:8090",
@@ -65,8 +66,8 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 	st := state.NewStore(nil)
 	relay := media.NewRelay("http://127.0.0.1:8080", "pub-tok", "adm-tok", cfg.MediaBaseURL, cfg.MediaTTL)
 	ag := &stubAgent{resp: agent.ChatResponse{
-		Reply:    "挑了3张日落~",
-		PhotoIDs: []int64{10, 20, 30},
+		Reply:    "挑了5张日落~",
+		PhotoIDs: []int64{10, 20, 30, 40, 50},
 	}}
 
 	ob := NewServer(cfg, ag, st, relay)
@@ -82,6 +83,13 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 	}
 	defer ws.Close()
 
+	var wsMu sync.Mutex
+	writeWS := func(v any) error {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		return ws.WriteJSON(v)
+	}
+
 	// Helper to collect outgoing action calls from qqbot
 	actions := make(chan actionRequest, 8)
 	go func() {
@@ -94,17 +102,17 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 			if json.Unmarshal(raw, &req) != nil {
 				continue
 			}
-			actions <- req
-			_ = ws.WriteJSON(map[string]any{
+			_ = writeWS(map[string]any{
 				"echo":    req.Echo,
 				"status":  "ok",
 				"retcode": 0,
 			})
+			actions <- req
 		}
 	}()
 
-	// 1) Owner speaking in an allowed group MUST stay ScopePublic and use merged forward (>=3 photos).
-	err = ws.WriteJSON(Event{
+	// 1) Owner speaking in an allowed group MUST stay ScopePublic and use merged forward (>=5 photos).
+	err = writeWS(Event{
 		PostType:    "message",
 		MessageType: "group",
 		SelfID:      999,
@@ -125,9 +133,9 @@ func TestOneBotServer_GroupPublicAndOwnerDMAdminAndForward(t *testing.T) {
 		t.Fatalf("group scope = %q, want public even for owner", ag.lastReq.Scope)
 	}
 
-	// 2) Owner DM MUST unlock ScopeAdmin and pass seen IDs into next turn.
-	ag.resp = agent.ChatResponse{Reply: "私密照片1张", PhotoIDs: []int64{40}}
-	err = ws.WriteJSON(Event{
+	// 2) Owner DM MUST unlock ScopeAdmin and send <=4 photos directly without merged forward.
+	ag.resp = agent.ChatResponse{Reply: "私密照片4张", PhotoIDs: []int64{40, 41, 42, 43}}
+	err = writeWS(Event{
 		PostType:    "message",
 		MessageType: "private",
 		SelfID:      999,
