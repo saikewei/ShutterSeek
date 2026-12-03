@@ -17,6 +17,7 @@ import (
 	"shutterseek-qqbot/internal/mcpbridge"
 	"shutterseek-qqbot/internal/media"
 	"shutterseek-qqbot/internal/onebot"
+	"shutterseek-qqbot/internal/prompts"
 	"shutterseek-qqbot/internal/server"
 	"shutterseek-qqbot/internal/state"
 )
@@ -62,6 +63,8 @@ func main() {
 	}
 	log.Printf("✓ LLM ready (model=%s)", cfg.LLMModel)
 
+	promptLoader := prompts.NewLoader(cfg.PromptsFile)
+
 	relay := media.NewRelay(cfg.ShutterSeekURL, cfg.PublicToken, cfg.AdminToken, cfg.MediaBaseURL, cfg.MediaTTL)
 	photoAgent, err := agent.NewPhotoAgent(
 		rootCtx,
@@ -72,12 +75,14 @@ func main() {
 		cfg.LLMTimeout,
 		agent.WithThumbnailFetcher(relay),
 		agent.WithTraceSink(store),
+		agent.WithPrompts(promptLoader),
 	)
 	if err != nil {
 		log.Fatalf("init Eino ReAct agent: %v", err)
 	}
 
 	obServer := onebot.NewServer(cfg, photoAgent, store, relay)
+	obServer.SetPrompts(promptLoader)
 	mux := server.NewMux(cfg, photoAgent, store, relay, obServer)
 
 	httpSrv := &http.Server{

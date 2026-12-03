@@ -144,6 +144,9 @@ services:
       QQBOT_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       QQBOT_REDIS_DB: ${REDIS_DB:-2}
       QQBOT_DEBUG_TOKEN: ${QQBOT_DEBUG_TOKEN:-}
+      QQBOT_PROMPTS_FILE: ${QQBOT_PROMPTS_FILE:-/app/config/prompts.yaml}
+    volumes:
+      - ./qqbot-config:/app/config:ro
     depends_on:
       shutterseek:
         condition: service_healthy

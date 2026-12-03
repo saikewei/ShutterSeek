@@ -15,6 +15,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	einohelper "github.com/cloudwego/eino/utils/callbacks"
 
+	"shutterseek-qqbot/internal/prompts"
 	"shutterseek-qqbot/internal/state"
 )
 
@@ -50,6 +51,7 @@ type turnTracer struct {
 	logf       func(format string, args ...any)
 	onProgress func(stage string)
 	sink       TraceSink
+	prompts    *prompts.Loader
 	startedAt  time.Time
 
 	mu               sync.Mutex
@@ -377,7 +379,7 @@ func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, inpu
 
 	t.logf("[agent %s] tool %s start args=%s", t.id, name, truncateLog(args, 600))
 	if t.onProgress != nil {
-		if stage := stageForTool(name); stage != "" {
+		if stage := t.stageForTool(name); stage != "" {
 			t.onProgress(stage)
 		}
 	}
@@ -388,20 +390,24 @@ func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, inpu
 	})
 }
 
-func stageForTool(toolName string) string {
+func (t *turnTracer) stageForTool(toolName string) string {
+	prog := prompts.DefaultConfig().Progress
+	if t.prompts != nil {
+		prog = t.prompts.Current().Progress
+	}
 	switch toolName {
 	case "list_albums":
-		return "照片姬正在翻看相册目录…"
+		return prog.ListAlbums
 	case "get_date_distribution":
-		return "照片姬正在查看时间线分布…"
+		return prog.GetDateDistribution
 	case "search_photos":
-		return "照片姬正在照片库里检索候选照片…"
+		return prog.SearchPhotos
 	case "inspect_photos":
-		return "照片姬正在用识图功能逐张核对候选照片，请稍等一下～"
+		return prog.InspectPhotos
 	case "deliver_photos":
 		return ""
 	default:
-		return "照片姬正在处理找图请求…"
+		return prog.DefaultTool
 	}
 }
 
