@@ -43,8 +43,8 @@ func TestConfigLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.ForwardThreshold != 5 {
 		t.Fatalf("ForwardThreshold = %d, want default 5", cfg.ForwardThreshold)
 	}
-	if cfg.ProgressDelay != 5*time.Second {
-		t.Fatalf("ProgressDelay = %v, want default 5s", cfg.ProgressDelay)
+	if cfg.ProgressDelay != 12*time.Second {
+		t.Fatalf("ProgressDelay = %v, want default 12s", cfg.ProgressDelay)
 	}
 	if cfg.RateLimitPerMin != 15 || cfg.MediaTTL != 120*time.Second {
 		t.Fatalf("unexpected rate/ttl: %+v", cfg)

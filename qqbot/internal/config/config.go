@@ -56,7 +56,7 @@ func Load() (*Config, error) {
 		OwnerIDs:          map[int64]bool{},
 		MaxPhotosPerReply: 6,
 		ForwardThreshold:  5,
-		ProgressDelay:     5 * time.Second,
+		ProgressDelay:     12 * time.Second,
 		RateLimitPerMin:   10,
 		MediaMode:         "url",
 		MediaBaseURL:      "http://shutterseek-qqbot:8090",

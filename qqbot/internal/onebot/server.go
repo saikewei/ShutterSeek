@@ -24,7 +24,7 @@ import (
 
 const (
 	defaultActionTimeout  = 20 * time.Second
-	defaultProgressRepeat = 10 * time.Second
+	defaultProgressRepeat = 15 * time.Second
 	maxConcurrentTurns    = 4
 )
 
@@ -298,7 +298,6 @@ func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(str
 		done     bool
 	)
 
-	stageCh := make(chan struct{}, 8)
 	stopCh := make(chan struct{})
 	finished := make(chan struct{})
 
@@ -308,19 +307,10 @@ func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(str
 			return
 		}
 		mu.Lock()
-		if done {
-			mu.Unlock()
-			return
+		if !done {
+			stage = next
 		}
-		stage = next
-		shouldNotify := sent > 0 && sent < maxMsgs && next != lastSent
 		mu.Unlock()
-		if shouldNotify {
-			select {
-			case stageCh <- struct{}{}:
-			default:
-			}
-		}
 	}
 
 	trySend := func(fallback string) bool {
@@ -375,25 +365,13 @@ func (s *Server) startProgressNotifier(ctx context.Context, evt Event) (func(str
 		repeatTimer := time.NewTimer(repeat)
 		defer repeatTimer.Stop()
 
-		for {
-			mu.Lock()
-			finishedAll := done || sent >= maxMsgs
-			mu.Unlock()
-			if finishedAll {
-				return
-			}
-
-			select {
-			case <-stopCh:
-				return
-			case <-ctx.Done():
-				return
-			case <-stageCh:
-				trySend("")
-			case <-repeatTimer.C:
-				trySend("照片姬还在努力筛选中，马上就好～")
-				return
-			}
+		select {
+		case <-stopCh:
+			return
+		case <-ctx.Done():
+			return
+		case <-repeatTimer.C:
+			trySend("照片姬还在努力筛选中，马上就好～")
 		}
 	}()
 

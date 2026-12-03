@@ -217,7 +217,9 @@ func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, inpu
 
 	t.logf("[agent %s] tool %s start args=%s", t.id, name, truncateLog(args, 600))
 	if t.onProgress != nil {
-		t.onProgress(stageForTool(name))
+		if stage := stageForTool(name); stage != "" {
+			t.onProgress(stage)
+		}
 	}
 	return context.WithValue(ctx, toolSpanKey{}, toolSpan{
 		name:      name,
@@ -236,7 +238,7 @@ func stageForTool(toolName string) string {
 	case "inspect_photos":
 		return "照片姬正在用识图功能逐张核对候选照片，请稍等一下～"
 	case "deliver_photos":
-		return "照片姬挑好啦，正在准备发送原图…"
+		return ""
 	default:
 		return "照片姬正在处理找图请求…"
 	}
