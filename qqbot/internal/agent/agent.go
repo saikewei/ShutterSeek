@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
+	flowagent "github.com/cloudwego/eino/flow/agent"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
 
@@ -41,6 +43,7 @@ type PhotoAgent struct {
 	maxPhotos  int
 	timeout    time.Duration
 	nowFunc    func() time.Time
+	logf       func(format string, args ...any)
 }
 
 // NewOpenAIChatModel constructs an OpenAI-compatible Eino tool-calling model.
@@ -91,6 +94,7 @@ func NewPhotoAgent(
 		maxPhotos:  maxPhotos,
 		timeout:    timeout,
 		nowFunc:    time.Now,
+		logf:       log.Printf,
 	}, nil
 }
 
@@ -124,8 +128,16 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	}
 	msgs = append(msgs, schema.UserMessage(req.UserMessage))
 
-	outMsg, err := a.reactAgent.Generate(reqCtx, msgs)
+	tracer := newTurnTracer(req.ConvKey, scope, a.logf)
+	tracer.logStart(len(req.History), len(req.SeenPhotoIDs), req.UserMessage)
+
+	outMsg, err := a.reactAgent.Generate(
+		reqCtx,
+		msgs,
+		flowagent.WithComposeOptions(compose.WithCallbacks(tracer.handler())),
+	)
 	if err != nil {
+		tracer.logDone(nil, "", err)
 		return ChatResponse{}, err
 	}
 
@@ -137,6 +149,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	if reply == "" && len(ids) > 0 {
 		reply = fmt.Sprintf("找到 %d 张相关照片，这就发给你。", len(ids))
 	}
+	tracer.logDone(ids, reply, nil)
 	return ChatResponse{
 		Reply:    reply,
 		PhotoIDs: ids,
