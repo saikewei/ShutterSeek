@@ -39,7 +39,8 @@ type ChatResponse struct {
 }
 
 type agentOptions struct {
-	thumbs ThumbnailFetcher
+	thumbs    ThumbnailFetcher
+	traceSink TraceSink
 }
 
 // PhotoAgentOption configures optional PhotoAgent capabilities such as multimodal inspection.
@@ -52,12 +53,20 @@ func WithThumbnailFetcher(thumbs ThumbnailFetcher) PhotoAgentOption {
 	}
 }
 
+// WithTraceSink persists completed structured agent traces for admin inspection.
+func WithTraceSink(sink TraceSink) PhotoAgentOption {
+	return func(o *agentOptions) {
+		o.traceSink = sink
+	}
+}
+
 // PhotoAgent orchestrates ShutterSeek MCP retrieval and photo delivery using CloudWeGo Eino ReAct.
 type PhotoAgent struct {
 	reactAgent *react.Agent
 	maxPhotos  int
 	timeout    time.Duration
 	hasVision  bool
+	traceSink  TraceSink
 	nowFunc    func() time.Time
 	logf       func(format string, args ...any)
 }
@@ -85,7 +94,7 @@ func NewPhotoAgent(
 		maxPhotos = 6
 	}
 	if maxSteps <= 0 {
-		maxSteps = 10
+		maxSteps = 16
 	}
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -128,6 +137,7 @@ func NewPhotoAgent(
 		maxPhotos:  maxPhotos,
 		timeout:    timeout,
 		hasVision:  hasVision,
+		traceSink:  cfg.traceSink,
 		nowFunc:    time.Now,
 		logf:       log.Printf,
 	}, nil
@@ -165,6 +175,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 
 	tracer := newTurnTracer(req.ConvKey, scope, a.logf)
 	tracer.onProgress = req.OnProgress
+	tracer.sink = a.traceSink
 	tracer.logStart(len(req.History), len(req.SeenPhotoIDs), req.UserMessage)
 
 	outMsg, err := a.reactAgent.Generate(

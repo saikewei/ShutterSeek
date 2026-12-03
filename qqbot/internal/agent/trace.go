@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	einohelper "github.com/cloudwego/eino/utils/callbacks"
+
+	"shutterseek-qqbot/internal/state"
 )
 
 var turnSeq atomic.Uint64
@@ -22,30 +25,44 @@ type toolSpanKey struct{}
 
 type modelSpan struct {
 	step      int
+	stepIdx   int
+	isVision  bool
 	startedAt time.Time
 	model     string
 }
 
 type toolSpan struct {
+	stepIdx   int
 	name      string
 	startedAt time.Time
 }
 
-// turnTracer captures per-turn Eino LLM and tool execution logs for diagnostics.
+// TraceSink persists completed structured agent traces for admin inspection.
+type TraceSink interface {
+	SaveTrace(ctx context.Context, rec state.TraceRecord)
+}
+
+// turnTracer captures per-turn Eino LLM and tool execution logs and structured steps.
 type turnTracer struct {
 	id         string
 	convKey    string
 	scope      string
 	logf       func(format string, args ...any)
 	onProgress func(stage string)
+	sink       TraceSink
 	startedAt  time.Time
 
 	mu               sync.Mutex
+	historyTurns     int
+	seenCount        int
+	userMsg          string
 	llmCalls         int
+	visionCalls      int
 	toolCalls        int
 	promptTokens     int
 	completionTokens int
 	totalTokens      int
+	steps            []state.TraceStep
 }
 
 func newTurnTracer(convKey, scope string, logf func(format string, args ...any)) *turnTracer {
@@ -62,6 +79,12 @@ func newTurnTracer(convKey, scope string, logf func(format string, args ...any))
 }
 
 func (t *turnTracer) logStart(historyTurns, seenCount int, userMsg string) {
+	t.mu.Lock()
+	t.historyTurns = historyTurns
+	t.seenCount = seenCount
+	t.userMsg = userMsg
+	t.mu.Unlock()
+
 	t.logf(
 		"[agent %s] start conv=%s scope=%s history_turns=%d seen=%d user=%q",
 		t.id, t.convKey, t.scope, historyTurns, seenCount, truncateLog(userMsg, 200),
@@ -69,26 +92,85 @@ func (t *turnTracer) logStart(historyTurns, seenCount int, userMsg string) {
 }
 
 func (t *turnTracer) logDone(photoIDs []int64, reply string, err error) {
-	durMs := time.Since(t.startedAt).Milliseconds()
+	finishedAt := time.Now()
+	durMs := finishedAt.Sub(t.startedAt).Milliseconds()
+
 	t.mu.Lock()
 	llmCalls := t.llmCalls
+	visionCalls := t.visionCalls
 	toolCalls := t.toolCalls
 	inTok := t.promptTokens
 	outTok := t.completionTokens
 	totalTok := t.totalTokens
+	stepsCopy := make([]state.TraceStep, len(t.steps))
+	for i := range t.steps {
+		stepsCopy[i] = t.steps[i]
+		if len(t.steps[i].ToolCalls) > 0 {
+			stepsCopy[i].ToolCalls = append([]state.TraceToolCall(nil), t.steps[i].ToolCalls...)
+		}
+		if len(t.steps[i].InspectedPhotoIDs) > 0 {
+			stepsCopy[i].InspectedPhotoIDs = append([]int64(nil), t.steps[i].InspectedPhotoIDs...)
+		}
+	}
+	historyTurns := t.historyTurns
+	seenCount := t.seenCount
+	userMsg := t.userMsg
 	t.mu.Unlock()
 
 	if err != nil {
 		t.logf(
 			"[agent %s] failed dur=%dms llm_calls=%d tool_calls=%d tokens(in=%d out=%d total=%d) err=%v",
-			t.id, durMs, llmCalls, toolCalls, inTok, outTok, totalTok, err,
+			t.id, durMs, llmCalls+visionCalls, toolCalls, inTok, outTok, totalTok, err,
 		)
-		return
+	} else if visionCalls > 0 {
+		t.logf(
+			"[agent %s] done dur=%dms llm_calls=%d vision_calls=%d tool_calls=%d tokens(in=%d out=%d total=%d) photos=%v reply=%q",
+			t.id, durMs, llmCalls, visionCalls, toolCalls, inTok, outTok, totalTok, photoIDs, truncateLog(reply, 200),
+		)
+	} else {
+		t.logf(
+			"[agent %s] done dur=%dms llm_calls=%d tool_calls=%d tokens(in=%d out=%d total=%d) photos=%v reply=%q",
+			t.id, durMs, llmCalls, toolCalls, inTok, outTok, totalTok, photoIDs, truncateLog(reply, 200),
+		)
 	}
-	t.logf(
-		"[agent %s] done dur=%dms llm_calls=%d tool_calls=%d tokens(in=%d out=%d total=%d) photos=%v reply=%q",
-		t.id, durMs, llmCalls, toolCalls, inTok, outTok, totalTok, photoIDs, truncateLog(reply, 200),
-	)
+
+	if t.sink != nil {
+		status := "ok"
+		errMsg := ""
+		if err != nil {
+			status = "error"
+			errMsg = err.Error()
+		}
+		var photoCopy []int64
+		if len(photoIDs) > 0 {
+			photoCopy = append([]int64(nil), photoIDs...)
+		}
+		rec := state.TraceRecord{
+			ID:               t.id,
+			ConvKey:          t.convKey,
+			Scope:            t.scope,
+			Status:           status,
+			StartedAt:        t.startedAt.In(cstZone).Format(time.RFC3339),
+			FinishedAt:       finishedAt.In(cstZone).Format(time.RFC3339),
+			DurationMS:       durMs,
+			HistoryTurns:     historyTurns,
+			SeenCount:        seenCount,
+			UserMessage:      truncatePreserveNewlines(userMsg, 1000),
+			Reply:            truncatePreserveNewlines(reply, 2000),
+			Error:            errMsg,
+			PhotoIDs:         photoCopy,
+			LLMCalls:         llmCalls,
+			VisionCalls:      visionCalls,
+			ToolCalls:        toolCalls,
+			PromptTokens:     inTok,
+			CompletionTokens: outTok,
+			TotalTokens:      totalTok,
+			Steps:            stepsCopy,
+		}
+		saveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		t.sink.SaveTrace(saveCtx, rec)
+	}
 }
 
 func (t *turnTracer) handler() einocb.Handler {
@@ -107,10 +189,12 @@ func (t *turnTracer) handler() einocb.Handler {
 }
 
 func (t *turnTracer) onModelStart(ctx context.Context, _ *einocb.RunInfo, input *model.CallbackInput) context.Context {
-	t.mu.Lock()
-	t.llmCalls++
-	step := t.llmCalls
-	t.mu.Unlock()
+	startedAt := time.Now()
+	isVision := isVisionCall(ctx)
+	kind := "llm"
+	if isVision {
+		kind = "vision"
+	}
 
 	modelName := "default"
 	msgCount := 0
@@ -123,13 +207,34 @@ func (t *turnTracer) onModelStart(ctx context.Context, _ *einocb.RunInfo, input 
 		}
 	}
 
+	t.mu.Lock()
+	if isVision {
+		t.visionCalls++
+	} else {
+		t.llmCalls++
+	}
+	stepNum := t.llmCalls + t.visionCalls
+	stepIdx := len(t.steps)
+	t.steps = append(t.steps, state.TraceStep{
+		Seq:           stepIdx + 1,
+		Kind:          kind,
+		Name:          modelName,
+		StartOffsetMS: startedAt.Sub(t.startedAt).Milliseconds(),
+		Status:        "running",
+		MsgCount:      msgCount,
+		ToolCount:     toolCount,
+	})
+	t.mu.Unlock()
+
 	t.logf(
 		"[agent %s] llm#%d start model=%s msgs=%d tools=%d",
-		t.id, step, modelName, msgCount, toolCount,
+		t.id, stepNum, modelName, msgCount, toolCount,
 	)
 	return context.WithValue(ctx, modelSpanKey{}, modelSpan{
-		step:      step,
-		startedAt: time.Now(),
+		step:      stepNum,
+		stepIdx:   stepIdx,
+		isVision:  isVision,
+		startedAt: startedAt,
 		model:     modelName,
 	})
 }
@@ -146,6 +251,7 @@ func (t *turnTracer) onModelEnd(ctx context.Context, _ *einocb.RunInfo, output *
 	toolCallCount := 0
 	content := ""
 	reasoning := ""
+	var toolCalls []state.TraceToolCall
 
 	if output != nil {
 		if output.TokenUsage != nil {
@@ -157,6 +263,15 @@ func (t *turnTracer) onModelEnd(ctx context.Context, _ *einocb.RunInfo, output *
 			content = output.Message.Content
 			reasoning = output.Message.ReasoningContent
 			toolCallCount = len(output.Message.ToolCalls)
+			if toolCallCount > 0 {
+				toolCalls = make([]state.TraceToolCall, 0, toolCallCount)
+				for _, tc := range output.Message.ToolCalls {
+					toolCalls = append(toolCalls, state.TraceToolCall{
+						Name:      tc.Function.Name,
+						Arguments: truncatePreserveNewlines(tc.Function.Arguments, 1500),
+					})
+				}
+			}
 			if output.Message.ResponseMeta != nil {
 				if output.Message.ResponseMeta.FinishReason != "" {
 					finish = output.Message.ResponseMeta.FinishReason
@@ -174,6 +289,18 @@ func (t *turnTracer) onModelEnd(ctx context.Context, _ *einocb.RunInfo, output *
 	t.promptTokens += inTok
 	t.completionTokens += outTok
 	t.totalTokens += totalTok
+	if ok && span.stepIdx >= 0 && span.stepIdx < len(t.steps) {
+		st := &t.steps[span.stepIdx]
+		st.DurationMS = durMs
+		st.Status = "ok"
+		st.FinishReason = finish
+		st.PromptTokens = inTok
+		st.CompletionTokens = outTok
+		st.TotalTokens = totalTok
+		st.Content = truncatePreserveNewlines(content, 2000)
+		st.Reasoning = truncatePreserveNewlines(reasoning, 1000)
+		st.ToolCalls = toolCalls
+	}
 	t.mu.Unlock()
 
 	t.logf(
@@ -200,20 +327,52 @@ func (t *turnTracer) onModelError(ctx context.Context, _ *einocb.RunInfo, err er
 	if ok {
 		durMs = time.Since(span.startedAt).Milliseconds()
 	}
+
+	t.mu.Lock()
+	if ok && span.stepIdx >= 0 && span.stepIdx < len(t.steps) {
+		st := &t.steps[span.stepIdx]
+		st.DurationMS = durMs
+		st.Status = "error"
+		if err != nil {
+			st.Error = err.Error()
+		}
+	}
+	t.mu.Unlock()
+
 	t.logf("[agent %s] llm#%d error dur=%dms err=%v", t.id, span.step, durMs, err)
 	return ctx
 }
 
 func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, input *tool.CallbackInput) context.Context {
-	t.mu.Lock()
-	t.toolCalls++
-	t.mu.Unlock()
-
+	startedAt := time.Now()
 	name := resolveToolName(info)
 	args := ""
 	if input != nil {
 		args = input.ArgumentsInJSON
 	}
+	var inspectedIDs []int64
+	if name == "inspect_photos" && args != "" {
+		var parsed struct {
+			PhotoIDs []int64 `json:"photo_ids"`
+		}
+		if json.Unmarshal([]byte(args), &parsed) == nil && len(parsed.PhotoIDs) > 0 {
+			inspectedIDs = dedupPositiveIDs(parsed.PhotoIDs, defaultInspectLimit)
+		}
+	}
+
+	t.mu.Lock()
+	t.toolCalls++
+	stepIdx := len(t.steps)
+	t.steps = append(t.steps, state.TraceStep{
+		Seq:               stepIdx + 1,
+		Kind:              "tool",
+		Name:              name,
+		StartOffsetMS:     startedAt.Sub(t.startedAt).Milliseconds(),
+		Status:            "running",
+		Arguments:         truncatePreserveNewlines(args, 1500),
+		InspectedPhotoIDs: inspectedIDs,
+	})
+	t.mu.Unlock()
 
 	t.logf("[agent %s] tool %s start args=%s", t.id, name, truncateLog(args, 600))
 	if t.onProgress != nil {
@@ -222,8 +381,9 @@ func (t *turnTracer) onToolStart(ctx context.Context, info *einocb.RunInfo, inpu
 		}
 	}
 	return context.WithValue(ctx, toolSpanKey{}, toolSpan{
+		stepIdx:   stepIdx,
 		name:      name,
-		startedAt: time.Now(),
+		startedAt: startedAt,
 	})
 }
 
@@ -259,6 +419,17 @@ func (t *turnTracer) onToolEnd(ctx context.Context, info *einocb.RunInfo, output
 	if output != nil {
 		resp = output.Response
 	}
+
+	t.mu.Lock()
+	if ok && span.stepIdx >= 0 && span.stepIdx < len(t.steps) {
+		st := &t.steps[span.stepIdx]
+		st.DurationMS = durMs
+		st.Status = "ok"
+		st.ResultBytes = len(resp)
+		st.Result = truncatePreserveNewlines(resp, 3000)
+	}
+	t.mu.Unlock()
+
 	t.logf(
 		"[agent %s] tool %s done dur=%dms len=%d result=%s",
 		t.id, name, durMs, len(resp), truncateLog(resp, 400),
@@ -276,6 +447,18 @@ func (t *turnTracer) onToolError(ctx context.Context, info *einocb.RunInfo, err 
 	if ok {
 		durMs = time.Since(span.startedAt).Milliseconds()
 	}
+
+	t.mu.Lock()
+	if ok && span.stepIdx >= 0 && span.stepIdx < len(t.steps) {
+		st := &t.steps[span.stepIdx]
+		st.DurationMS = durMs
+		st.Status = "error"
+		if err != nil {
+			st.Error = err.Error()
+		}
+	}
+	t.mu.Unlock()
+
 	t.logf("[agent %s] tool %s error dur=%dms err=%v", t.id, name, durMs, err)
 	return ctx
 }
@@ -294,6 +477,10 @@ func resolveToolName(info *einocb.RunInfo) string {
 
 func truncateLog(s string, maxRunes int) string {
 	s = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
+	return truncatePreserveNewlines(s, maxRunes)
+}
+
+func truncatePreserveNewlines(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if maxRunes <= 0 {
 		return ""

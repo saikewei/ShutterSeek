@@ -51,7 +51,7 @@ func Load() (*Config, error) {
 		LLMBaseURL:        "https://api.deepseek.com",
 		LLMModel:          "deepseek-chat",
 		LLMTimeout:        60 * time.Second,
-		MaxSteps:          10,
+		MaxSteps:          16,
 		AllowedGroups:     map[int64]bool{},
 		OwnerIDs:          map[int64]bool{},
 		MaxPhotosPerReply: 6,
@@ -88,8 +88,8 @@ func Load() (*Config, error) {
 		cfg.LLMTimeout = time.Duration(n) * time.Second
 	}
 	if n, ok := envInt("QQBOT_MAX_STEPS"); ok && n > 0 {
-		if n > 25 {
-			n = 25
+		if n > 30 {
+			n = 30
 		}
 		cfg.MaxSteps = n
 	}

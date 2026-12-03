@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"shutterseek-qqbot/internal/mcpbridge"
+	"shutterseek-qqbot/internal/state"
 )
 
 type tracedChatModel struct {
@@ -82,9 +83,21 @@ func (m *tracedChatModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatMo
 	return m, nil
 }
 
+type memTraceSink struct {
+	mu      sync.Mutex
+	records []state.TraceRecord
+}
+
+func (s *memTraceSink) SaveTrace(_ context.Context, rec state.TraceRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, rec)
+}
+
 func TestPhotoAgent_TraceLogging(t *testing.T) {
 	searchStub := &stubSearchTool{}
 	llm := &tracedChatModel{}
+	sink := &memTraceSink{}
 
 	pa, err := NewPhotoAgent(
 		context.Background(),
@@ -93,6 +106,7 @@ func TestPhotoAgent_TraceLogging(t *testing.T) {
 		4,
 		8,
 		10*time.Second,
+		WithTraceSink(sink),
 	)
 	if err != nil {
 		t.Fatalf("NewPhotoAgent: %v", err)
@@ -135,5 +149,19 @@ func TestPhotoAgent_TraceLogging(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("trace log missing %q;\nfull logs:\n%s", want, joined)
 		}
+	}
+
+	if len(sink.records) != 1 {
+		t.Fatalf("saved trace records = %d, want 1", len(sink.records))
+	}
+	rec := sink.records[0]
+	if rec.Status != "ok" || rec.LLMCalls != 3 || rec.ToolCalls != 2 || rec.TotalTokens != 450 {
+		t.Fatalf("unexpected trace record summary: %+v", rec)
+	}
+	if len(rec.Steps) != 5 {
+		t.Fatalf("trace steps = %d, want 5", len(rec.Steps))
+	}
+	if rec.Steps[0].Kind != "llm" || rec.Steps[1].Kind != "tool" || rec.Steps[1].Name != "search_photos" {
+		t.Fatalf("unexpected first two steps: %+v", rec.Steps[:2])
 	}
 }

@@ -33,6 +33,7 @@ type Store struct {
 	history  map[string]memEntry[[]Turn]
 	seen     map[string]memEntry[[]int64]
 	rateHits map[string]memRate
+	traces   []TraceRecord
 }
 
 type memEntry[T any] struct {

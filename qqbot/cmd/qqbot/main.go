@@ -71,6 +71,7 @@ func main() {
 		cfg.MaxSteps,
 		cfg.LLMTimeout,
 		agent.WithThumbnailFetcher(relay),
+		agent.WithTraceSink(store),
 	)
 	if err != nil {
 		log.Fatalf("init Eino ReAct agent: %v", err)

@@ -21,6 +21,20 @@ const (
 	inspectFetchWorkers   = 3
 )
 
+type visionCallKey struct{}
+
+func withVisionCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, visionCallKey{}, true)
+}
+
+func isVisionCall(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(visionCallKey{}).(bool)
+	return v
+}
+
 // ThumbnailFetcher downloads JPEG thumbnails scoped to the caller's visibility role.
 type ThumbnailFetcher interface {
 	FetchThumbnailBase64(ctx context.Context, photoID int64, scope string, maxEdge int) (string, error)
@@ -160,7 +174,7 @@ func (t *inspectTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		},
 	}
 
-	outMsg, err := t.chatModel.Generate(ctx, visionMsgs)
+	outMsg, err := t.chatModel.Generate(withVisionCall(ctx), visionMsgs)
 	if err != nil {
 		out, _ := json.Marshal(map[string]any{
 			"error":        fmt.Sprintf("vision inspection failed: %v", err),
