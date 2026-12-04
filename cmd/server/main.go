@@ -154,6 +154,12 @@ func main() {
 		h.CreationSvc = creationSvc
 		defer creationSvc.Close()
 	}
+	if os.Getenv("SHUTTERSEEK_FACES_ENABLED") == "true" {
+		h.FaceSvc = service.NewFaceService(pool, cache, cfg.Thumbnail.OutputDir, os.Getenv("SHUTTERSEEK_FACES_URL"))
+		facesCtx, stopFaces := context.WithCancel(ctx)
+		defer stopFaces()
+		go h.FaceSvc.RunWorker(facesCtx)
+	}
 	r := router.Setup(h, cfg.Thumbnail.OutputDir, cfg.Model.Dir)
 
 	// Only the nginx edge is allowed to supply client/proxy headers. Without

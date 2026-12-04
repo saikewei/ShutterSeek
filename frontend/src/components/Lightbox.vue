@@ -16,6 +16,10 @@
         :style="{ top: safeTop }"
         title="图片信息">信息</button>
 
+      <button v-if="facesEnabled && photo && !exifOpen" type="button"
+        class="absolute left-24 z-10 h-10 px-3 rounded-lg bg-white/10 text-ink text-xs"
+        :style="{ top: safeTop }" @click="faceOpen = true">标注人物</button>
+
       <!-- Rotate -->
       <button @click="rot = (rot + 90) % 360"
         class="absolute left-4 z-10 h-10 flex items-center gap-1.5 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-ink/70 hover:text-ink transition-colors"
@@ -133,10 +137,13 @@
         </div>
       </Transition>
     </div>
+    <FacePhotoDialog v-if="open && faceOpen && photo" :photo="photo.id" @close="faceOpen = false" />
   </Dialog>
 </template>
 
 <script setup lang="ts">
+import FacePhotoDialog from "./FacePhotoDialog.vue"
+import { facesEnabled } from "@/stores/faces"
 import { ref, watch } from 'vue'
 import { Dialog } from '@headlessui/vue'
 import type { Photo } from '@/api/photos'
@@ -151,6 +158,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ close: []; prev: []; next: [] }>()
 
+const faceOpen = ref(false)
+watch(() => [props.open, props.photo?.id], () => { faceOpen.value = false })
 const loading = ref(true)
 const container = ref<HTMLElement | null>(null)
 const rot = ref(0)

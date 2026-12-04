@@ -12,7 +12,7 @@ REVISION = "a" * 40
 
 
 class DeploymentTests(unittest.TestCase):
-    def exercise(self, enabled=True, key=True, local_embed=False, qqbot=False, qqbot_key=True, failure=False, logs=True):
+    def exercise(self, enabled=True, key=True, local_embed=False, qqbot=False, qqbot_key=True, failure=False, logs=True, faces=False, face_worker=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             release = root / "release"
@@ -33,6 +33,8 @@ elif "config" in args and "--quiet" not in args:
     print('services:\\n  shutterseek:\\n    environment:\\n      SHUTTERSEEK_CREATIONS_ENABLED: "' + os.environ["FAKE_ENABLED"] + '"')
     print('      SHUTTERSEEK_LOCAL_EMBED_ENABLED: "' + os.environ["FAKE_LOCAL_EMBED"] + '"')
     print('      SHUTTERSEEK_QQBOT_ENABLED: "' + os.environ["FAKE_QQBOT"] + '"')
+    print('      SHUTTERSEEK_FACES_ENABLED: "' + os.environ["FAKE_FACES"] + '"')
+    print('      SHUTTERSEEK_FACES_WORKER_ENABLED: "' + os.environ["FAKE_FACE_WORKER"] + '"')
     if os.environ["FAKE_QQBOT_KEY"] == "true":
         print("      SHUTTERSEEK_BOT_PUBLIC_TOKEN: test-bot-public-token")
         print("      QQBOT_LLM_API_KEY: test-qqbot-llm-key")
@@ -56,6 +58,8 @@ elif "up" in args and os.environ["FAKE_FAILURE"] == "true":
                        FAKE_LOCAL_EMBED="true" if local_embed else "false",
                        FAKE_QQBOT="true" if qqbot else "false",
                        FAKE_QQBOT_KEY="true" if qqbot_key else "false",
+                       FAKE_FACES="true" if faces else "false",
+                       FAKE_FACE_WORKER="true" if face_worker else "false",
                        FAKE_KEY="true" if key else "false",
                        FAKE_FAILURE="true" if failure else "false",
                        FAKE_VISIBLE_LOGS="true" if logs else "false",
@@ -83,6 +87,7 @@ elif "up" in args and os.environ["FAKE_FAILURE"] == "true":
         result, calls, marker = self.exercise(enabled=False, key=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         up = next(call for call in calls if "up" in call["args"] and "--help" not in call["args"])
+        self.assertNotIn("faces", up["args"])
         self.assertNotIn("agent", up["args"])
         self.assertNotIn("embedding", up["args"])
         self.assertIn("--remove-orphans", up["args"])
@@ -128,3 +133,13 @@ elif "up" in args and os.environ["FAKE_FAILURE"] == "true":
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("pull" in call["args"] for call in calls))
         self.assertFalse(marker)
+
+    def test_faces_worker_can_be_enabled_and_stopped_independently(self):
+        for worker in (True, False):
+            with self.subTest(worker=worker):
+                result, calls, marker = self.exercise(enabled=False, faces=True, face_worker=worker)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                up = next(call for call in calls if "up" in call["args"] and "--help" not in call["args"])
+                self.assertEqual("faces" in up["args"], worker)
+                self.assertEqual("faces" in up["profiles"], worker)
+                self.assertTrue(marker)
