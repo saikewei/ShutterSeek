@@ -404,8 +404,6 @@ func (t *turnTracer) stageForTool(toolName string) string {
 		return prog.SearchPhotos
 	case "inspect_photos":
 		return prog.InspectPhotos
-	case "deliver_photos":
-		return ""
 	default:
 		return prog.DefaultTool
 	}

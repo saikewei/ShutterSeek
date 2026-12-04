@@ -69,25 +69,7 @@ func (m *fakeChatModel) Generate(_ context.Context, input []*schema.Message, _ .
 			},
 		}, nil
 	}
-	if m.step == 2 {
-		return &schema.Message{
-			Role: schema.Assistant,
-			ToolCalls: []schema.ToolCall{
-				{
-					ID:   "call_2",
-					Type: "function",
-					Function: schema.FunctionCall{
-						Name:      "deliver_photos",
-						Arguments: `{"photo_ids":[101,102,103],"caption":"海边日落"}`,
-					},
-				},
-			},
-		}, nil
-	}
-	return &schema.Message{
-		Role:    schema.Assistant,
-		Content: "给你挑了 2 张海边日落原图~",
-	}, nil
+	return schema.AssistantMessage(`{"kind":"photos","reply":"海边日落","photo_ids":[102,101]}`, nil), nil
 }
 
 func (m *fakeChatModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
@@ -131,8 +113,8 @@ func TestPhotoAgent_ReActLoopScopeAndCap(t *testing.T) {
 	if !strings.Contains(llm.seenSys, "admin") || !strings.Contains(llm.seenSys, "55") {
 		t.Fatalf("system prompt missing scope/seen IDs: %s", llm.seenSys)
 	}
-	if len(resp.PhotoIDs) != 2 || resp.PhotoIDs[0] != 101 || resp.PhotoIDs[1] != 102 {
-		t.Fatalf("PhotoIDs = %v, want [101 102] (capped at 2)", resp.PhotoIDs)
+	if len(resp.PhotoIDs) != 2 || resp.PhotoIDs[0] != 102 || resp.PhotoIDs[1] != 101 {
+		t.Fatalf("PhotoIDs = %v, want [102 101]", resp.PhotoIDs)
 	}
 	if llm.seenAssistantMsgs != 0 {
 		t.Fatalf("expected 0 assistant messages in initial input, got %d", llm.seenAssistantMsgs)
@@ -164,117 +146,4 @@ func (m *scriptChatModel) Stream(context.Context, []*schema.Message, ...model.Op
 
 func (m *scriptChatModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return m, nil
-}
-
-func TestPhotoAgent_HallucinatedDeliveryGuard_RetriesAndDelivers(t *testing.T) {
-	searchStub := &stubSearchTool{}
-	llm := &scriptChatModel{
-		fn: func(step int, _ []*schema.Message) (*schema.Message, error) {
-			switch step {
-			case 1:
-				return &schema.Message{
-					Role:    schema.Assistant,
-					Content: "我按“成熟女性人像”翻了一下，直接给你挑了 4 张：一张是短发灰白的女士正面近照...",
-				}, nil
-			case 2:
-				return &schema.Message{
-					Role: schema.Assistant,
-					ToolCalls: []schema.ToolCall{
-						{
-							ID:   "call_search",
-							Type: "function",
-							Function: schema.FunctionCall{
-								Name:      "search_photos",
-								Arguments: `{"query":"portrait"}`,
-							},
-						},
-					},
-				}, nil
-			case 3:
-				return &schema.Message{
-					Role: schema.Assistant,
-					ToolCalls: []schema.ToolCall{
-						{
-							ID:   "call_deliver",
-							Type: "function",
-							Function: schema.FunctionCall{
-								Name:      "deliver_photos",
-								Arguments: `{"photo_ids":[101,102],"caption":"人像精选"}`,
-							},
-						},
-					},
-				}, nil
-			default:
-				return &schema.Message{
-					Role:    schema.Assistant,
-					Content: "已重新搜索并发出 2 张照片~",
-				}, nil
-			}
-		},
-	}
-
-	pa, err := NewPhotoAgent(context.Background(), llm, []tool.BaseTool{searchStub}, 4, 8, 10*time.Second)
-	if err != nil {
-		t.Fatalf("NewPhotoAgent: %v", err)
-	}
-
-	resp, err := pa.Chat(context.Background(), ChatRequest{
-		ConvKey:     "group:797854409",
-		Scope:       mcpbridge.ScopePublic,
-		UserMessage: "我要看老女人",
-		History: []state.Turn{
-			{User: "来点美女照片", Assistant: "给你挑了 4 张女生人像", PhotoCount: 4},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Chat: %v", err)
-	}
-	if resp.SkipHistory {
-		t.Fatal("expected SkipHistory=false after successful retry delivery")
-	}
-	if len(resp.PhotoIDs) != 2 || resp.PhotoIDs[0] != 101 || resp.PhotoIDs[1] != 102 {
-		t.Fatalf("PhotoIDs = %v, want [101 102]", resp.PhotoIDs)
-	}
-	if len(llm.seenInputs) < 2 {
-		t.Fatalf("expected retry LLM call, got %d calls", len(llm.seenInputs))
-	}
-	lastRetryMsg := llm.seenInputs[1][len(llm.seenInputs[1])-1]
-	if !strings.Contains(lastRetryMsg.Content, "系统校验提醒") {
-		t.Fatalf("expected corrective reminder on retry, got %q", lastRetryMsg.Content)
-	}
-}
-
-func TestPhotoAgent_HallucinatedDeliveryGuard_FallbackWhenStillUndelivered(t *testing.T) {
-	searchStub := &stubSearchTool{}
-	llm := &scriptChatModel{
-		fn: func(_ int, _ []*schema.Message) (*schema.Message, error) {
-			return &schema.Message{
-				Role:    schema.Assistant,
-				Content: "给你挑了 4 张相关照片，这就发给你～",
-			}, nil
-		},
-	}
-
-	pa, err := NewPhotoAgent(context.Background(), llm, []tool.BaseTool{searchStub}, 4, 8, 10*time.Second)
-	if err != nil {
-		t.Fatalf("NewPhotoAgent: %v", err)
-	}
-
-	resp, err := pa.Chat(context.Background(), ChatRequest{
-		ConvKey:     "group:797854409",
-		Scope:       mcpbridge.ScopePublic,
-		UserMessage: "我要看老女人",
-	})
-	if err != nil {
-		t.Fatalf("Chat: %v", err)
-	}
-	if resp.Reply != guardFallbackReply {
-		t.Fatalf("Reply = %q, want %q", resp.Reply, guardFallbackReply)
-	}
-	if len(resp.PhotoIDs) != 0 {
-		t.Fatalf("PhotoIDs = %v, want empty", resp.PhotoIDs)
-	}
-	if !resp.SkipHistory {
-		t.Fatal("expected SkipHistory=true when retry still did not deliver photos")
-	}
 }
