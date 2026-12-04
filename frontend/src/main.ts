@@ -35,6 +35,7 @@ const routes = [
   // Management and uploads retain the administrator guard.
   { path: '/upload', component: UploadPage, meta: { adminOnly: true } },
   { path: '/admin', component: AdminHome, meta: { adminOnly: true } },
+  { path: '/admin/people', component: () => import('./views/admin/AdminPeople.vue'), meta: { adminOnly: true } },
   { path: '/admin/status', component: AdminStatus, meta: { adminOnly: true } },
   { path: '/admin/invites', component: AdminInvites, meta: { adminOnly: true } },
   { path: '/admin/logs', component: AdminLogs, meta: { adminOnly: true } },

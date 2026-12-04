@@ -13,7 +13,7 @@ compose() {
 docker compose up --help | grep -q -- --wait-timeout || {
   echo "Docker Compose with health waiting is required" >&2; exit 1;
 }
-configuration=$(compose --profile creations --profile local-embed --profile qqbot config)
+configuration=$(compose --profile creations --profile local-embed --profile qqbot --profile faces config)
 enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_CREATIONS_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
 case "$enabled" in true|false) ;; *) echo "Cannot resolve production creation switch" >&2; exit 1;; esac
 local_embed=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_LOCAL_EMBED_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
@@ -22,6 +22,10 @@ case "$local_embed" in true|false) ;; *) echo "Cannot resolve production local e
 qqbot_enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_QQBOT_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
 if [ -z "$qqbot_enabled" ]; then qqbot_enabled=false; fi
 case "$qqbot_enabled" in true|false) ;; *) echo "Cannot resolve production qqbot switch" >&2; exit 1;; esac
+faces_enabled=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_FACES_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
+case "$faces_enabled" in true|false) ;; *) echo "Cannot resolve production faces switch" >&2; exit 1;; esac
+faces_worker=$(printf '%s\n' "$configuration" | awk '$1=="SHUTTERSEEK_FACES_WORKER_ENABLED:" {value=$2; gsub(/["\047]/,"",value); print value; exit}')
+case "$faces_worker" in true|false) ;; *) echo "Cannot resolve production face worker switch" >&2; exit 1;; esac
 profiles=""
 services="shutterseek"
 if [ "$local_embed" = true ]; then
@@ -48,6 +52,10 @@ if [ "$qqbot_enabled" = true ]; then
     profiles="qqbot"
   fi
   services="$services qqbot"
+fi
+if [ "$faces_enabled" = true ] && [ "$faces_worker" = true ]; then
+  profiles="${profiles:+$profiles,}faces"
+  services="$services faces"
 fi
 if [ -n "$profiles" ]; then
   export COMPOSE_PROFILES="$profiles"

@@ -21,6 +21,7 @@
           @click="doSearch"
         >{{ status === 'loading' ? '搜索中…' : '搜索' }}</button>
       </div>
+      <RouterLink v-if="facesEnabled" to="/admin/people?tab=search" class="inline-block mt-2 text-sm text-accent">按人物查找</RouterLink>
       <div v-if="albumID" class="mt-2 flex items-center gap-2 text-xs text-ink-2">
         <span class="chip-ghost px-2 py-1">当前范围：{{ albumTitle(albumID) }}</span>
         <button class="text-ink-3 hover:text-ink transition-colors" @click="clearAlbum">× 清除</button>
@@ -63,6 +64,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchSearch, type SearchPhotoItem, type SearchResponse } from '@/api/search'
 import { fetchAlbums } from '@/api/albums'
 import PhotoGrid from '@/components/PhotoGrid.vue'
+import { facesEnabled } from "@/stores/faces"
 import { topOffsetKey } from '@/lib/chrome'
 
 const route = useRoute()

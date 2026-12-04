@@ -30,6 +30,9 @@ services:
       # Only the host-loopback edge may supply X-Forwarded-* headers.
       SHUTTERSEEK_TRUSTED_PROXIES: ${SHUTTERSEEK_TRUSTED_PROXIES:-127.0.0.1}
       # Creation workspace and text embedding (cloud API primary; local sidecar optional)
+      SHUTTERSEEK_FACES_ENABLED: ${SHUTTERSEEK_FACES_ENABLED:-false}
+      SHUTTERSEEK_FACES_WORKER_ENABLED: ${SHUTTERSEEK_FACES_WORKER_ENABLED:-false}
+      SHUTTERSEEK_FACES_URL: http://faces:8002
       SHUTTERSEEK_CREATIONS_ENABLED: ${SHUTTERSEEK_CREATIONS_ENABLED:-false}
       SHUTTERSEEK_AGENT_ADDRESS: agent:50051
       SHUTTERSEEK_CREATIONS_RPC_LISTEN: 0.0.0.0:8081
@@ -55,6 +58,7 @@ services:
     networks:
       - default
       - shutterseek-internal
+      - faces-internal
 
   embedding:
     image: ${IMAGE_REGISTRY:-ghcr.io/saikewei}/shutterseek-embedding:${IMAGE_TAG:-latest}
@@ -108,6 +112,27 @@ services:
     networks:
       - shutterseek-internal
       - agent-egress
+
+  faces:
+    image: ${IMAGE_REGISTRY:-ghcr.io/saikewei}/shutterseek-faces:${IMAGE_TAG:-latest}
+    container_name: shutterseek-faces
+    profiles: ["faces"]
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 768m
+    cpus: "2.0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 4
+    networks:
+      - faces-internal
 
   qqbot:
     image: ${IMAGE_REGISTRY:-ghcr.io/saikewei}/shutterseek-qqbot:${IMAGE_TAG:-latest}
@@ -174,3 +199,5 @@ networks:
     internal: true
   agent-egress:
     driver: bridge
+  faces-internal:
+    internal: true

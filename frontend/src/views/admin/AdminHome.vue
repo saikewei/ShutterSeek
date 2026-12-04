@@ -47,6 +47,7 @@
 
 <script setup lang="ts">
 import { creationsEnabled } from "@/stores/creations"
+import { facesEnabled } from "@/stores/faces"
 import { computed, onMounted, ref } from 'vue'
 import { fetchStats, formatUptime, type SystemStats } from '@/api/admin'
 
@@ -75,6 +76,7 @@ const health = computed(() => [
 ])
 
 const entries = computed(() => [
+  ...(facesEnabled.value ? [{ to: '/admin/people', label: '人物管理', hint: '', icon: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2' }] : []),
   ...(creationsEnabled.value ? [{ to: '/creations', label: 'AI 网页创作', hint: '', icon: 'M4 4h16v16H4zM4 9h16M9 9v11' }] : []),
   {
     to: '/albums',

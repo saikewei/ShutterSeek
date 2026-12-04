@@ -162,3 +162,12 @@ Agent 无数据库凭据、无照片目录挂载、无应用 Cookie；模型并�
 预览接口使用 CSP `sandbox allow-scripts`，页面内只允许内联脚本/样式、data 图片/字体；
 可信外层用 frame-src about: 约束生成页自身的导航；不允许外部网络、同源权限、表单、弹窗或顶层导航。SSE 只读取已持久化事件，
 断线不取消；重新进入作品继续订阅。恢复与提交校验基础版本，运行提交按 run_id 幂等。
+
+
+## 人物管理
+
+人物管理默认关闭。首轮运行前由管理员手动执行 `scripts/sql/faces-v1.sql`，然后在生产环境配置中设置 `SHUTTERSEEK_FACES_ENABLED=true` 和 `SHUTTERSEEK_FACES_WORKER_ENABLED=true`，由 CI 启用可选的 `faces` 服务。模型在镜像构建时下载并校验，运行时在内部网络使用。
+
+管理员从「管理台 → 人物管理 → 识别任务」启动扫描。扫描范围是当前公开相册中的去重照片，增量扫描复用已处理的照片记录。暂停和重启后可以续扫。候选分组在「整理人物」中审核，确认后可按人物、相册和日期查找照片。首版新增照片由管理员触发补扫。
+
+需要暂时关闭推理时，将 `SHUTTERSEEK_FACES_WORKER_ENABLED` 设为 `false` 并走正常部署流程。保留 `SHUTTERSEEK_FACES_ENABLED=true` 可继续浏览、标注和搜索已有结果。人脸框、向量和人工标注保存在 PostgreSQL，Redis 进度缓存过期后可从数据库恢复。

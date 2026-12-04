@@ -44,7 +44,7 @@ func TestAuthenticatedGuestCanReachCreationRoutesWithoutAdminPrivileges(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := Setup(&handler.Handler{AuthSvc: auth}, t.TempDir(), t.TempDir())
+	engine := Setup(&handler.Handler{AuthSvc: auth, FaceSvc: service.NewFaceService(nil, nil, "", "")}, t.TempDir(), t.TempDir())
 	// The first request populates the in-process user revocation cache; the
 	// remaining requests for user 7 are served from cache without hitting DB.
 	mock.ExpectQuery(`SELECT "updated_at" FROM "users" WHERE "users"."id" = \$1`).
@@ -58,6 +58,8 @@ func TestAuthenticatedGuestCanReachCreationRoutesWithoutAdminPrivileges(t *testi
 		{"/api/v1/creations/shared/share", http.StatusServiceUnavailable},
 		{"/api/v1/creations/shared/share/preview", http.StatusServiceUnavailable},
 		{"/api/v1/admin/stats", http.StatusForbidden},
+		{"/api/v1/admin/faces/status", http.StatusForbidden},
+		{"/api/v1/admin/faces/crops/1", http.StatusForbidden},
 	} {
 		request := httptest.NewRequest(http.MethodGet, test.path, nil)
 		request.AddCookie(&http.Cookie{Name: middleware.CookieName, Value: token})

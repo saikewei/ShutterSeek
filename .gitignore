@@ -55,3 +55,7 @@ qqbot-config/
 
 # brainstorming visual companion sessions
 .superpowers/
+
+# Local face engine assets
+faces/__pycache__/
+faces/weights/

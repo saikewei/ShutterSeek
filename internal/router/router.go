@@ -70,6 +70,7 @@ func Setup(h *handler.Handler, thumbDir, modelsDir string) *gin.Engine {
 		// Admin only
 		admin := v1.Group("")
 		admin.Use(middleware.AdminOnly())
+		h.RegisterFaces(admin)
 		{
 			admin.POST("/albums", h.CreateAlbum)
 			admin.PUT("/albums/:id", h.UpdateAlbum)
