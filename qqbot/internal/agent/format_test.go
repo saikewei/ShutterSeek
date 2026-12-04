@@ -74,32 +74,3 @@ func TestBuildSystemPrompt_PlainTextAndCountRules(t *testing.T) {
 		t.Fatalf("unexpected override prompt: %q", ovPrompt)
 	}
 }
-
-func TestLooksLikeUndeliveredPhotoReply(t *testing.T) {
-	positives := []string{
-		"我按“成熟女性人像”翻了一下，直接给你挑了 4 张：一张是短发灰白...",
-		"给你挑了 4 张女生人像...",
-		"相册里没有外星人，帮你翻了 4 张造型奇特的照片",
-		"选了 2 张风景照发过去啦",
-		"这 3 张照片都不错",
-	}
-	for _, s := range positives {
-		if !looksLikeUndeliveredPhotoReply(s) {
-			t.Errorf("looksLikeUndeliveredPhotoReply(%q) = false, want true", s)
-		}
-	}
-
-	negatives := []string{
-		"你好呀，我是照片姬～想找照片的话直接说就行",
-		"这个我可没法帮你找哦，相册里只有公开可查的照片",
-		"这个方向照片姬帮不上忙，相册里只有公开的日常照片。",
-		"公开相册里没找到外星人照片，换个关键词试试？",
-		"目前共有 1 个公开相册：HKZX，共 21058 张照片。",
-		"没有符合条件的照片，我没给你发图。",
-	}
-	for _, s := range negatives {
-		if looksLikeUndeliveredPhotoReply(s) {
-			t.Errorf("looksLikeUndeliveredPhotoReply(%q) = true, want false", s)
-		}
-	}
-}

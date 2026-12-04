@@ -46,28 +46,9 @@ func (m *tracedChatModel) Generate(_ context.Context, _ []*schema.Message, _ ...
 			},
 		}, nil
 	}
-	if m.step == 2 {
-		return &schema.Message{
-			Role: schema.Assistant,
-			ToolCalls: []schema.ToolCall{
-				{
-					ID:   "call_2",
-					Type: "function",
-					Function: schema.FunctionCall{
-						Name:      "deliver_photos",
-						Arguments: `{"photo_ids":[101,102],"caption":"sunset"}`,
-					},
-				},
-			},
-			ResponseMeta: &schema.ResponseMeta{
-				FinishReason: "tool_calls",
-				Usage:        usage,
-			},
-		}, nil
-	}
 	return &schema.Message{
 		Role:    schema.Assistant,
-		Content: "给你挑了 2 张日落照片~",
+		Content: `{"kind":"photos","reply":"海边日落","photo_ids":[101,102]}`,
 		ResponseMeta: &schema.ResponseMeta{
 			FinishReason: "stop",
 			Usage:        usage,
@@ -141,9 +122,7 @@ func TestPhotoAgent_TraceLogging(t *testing.T) {
 		"-> call search_photos(",
 		"tool search_photos start",
 		"tool search_photos done",
-		"tool deliver_photos start",
-		"tool deliver_photos done",
-		"llm_calls=3 tool_calls=2 tokens(in=360 out=90 total=450) photos=[101 102]",
+		"llm_calls=2 tool_calls=1 tokens(in=240 out=60 total=300) photos=[101 102]",
 	}
 	for _, want := range wants {
 		if !strings.Contains(joined, want) {
@@ -155,11 +134,11 @@ func TestPhotoAgent_TraceLogging(t *testing.T) {
 		t.Fatalf("saved trace records = %d, want 1", len(sink.records))
 	}
 	rec := sink.records[0]
-	if rec.Status != "ok" || rec.LLMCalls != 3 || rec.ToolCalls != 2 || rec.TotalTokens != 450 {
+	if rec.Status != "ok" || rec.LLMCalls != 2 || rec.ToolCalls != 1 || rec.TotalTokens != 300 {
 		t.Fatalf("unexpected trace record summary: %+v", rec)
 	}
-	if len(rec.Steps) != 5 {
-		t.Fatalf("trace steps = %d, want 5", len(rec.Steps))
+	if len(rec.Steps) != 3 {
+		t.Fatalf("trace steps = %d, want 3", len(rec.Steps))
 	}
 	if rec.Steps[0].Kind != "llm" || rec.Steps[1].Kind != "tool" || rec.Steps[1].Name != "search_photos" {
 		t.Fatalf("unexpected first two steps: %+v", rec.Steps[:2])

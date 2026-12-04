@@ -67,7 +67,7 @@ func (t *inspectTool) Info(context.Context) (*schema.ToolInfo, error) {
 	}
 	return &schema.ToolInfo{
 		Name:        "inspect_photos",
-		Desc:        fmt.Sprintf("Load JPEG thumbnails of up to %d candidate photo_ids and use multimodal vision to verify actual image content, clarity, framing, and match quality against criteria before calling deliver_photos.", limit),
+		Desc:        fmt.Sprintf("Load JPEG thumbnails of up to %d candidate photo_ids and use multimodal vision to verify actual image content, clarity, framing, and match quality against criteria before selecting photos for the final reply.", limit),
 		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(js),
 	}, nil
 }
