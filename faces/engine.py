@@ -1,4 +1,5 @@
 """Local detection and conservative grouping of face candidates."""
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -6,6 +7,11 @@ import faiss
 import numpy as np
 
 MODEL = "yunet-2023mar-sface-2021dec-1080-v1"
+CLEAR_FACE_SIZE = 40
+CLEAR_MATCH = .50
+SMALL_MATCH = .60
+SUPPORTED_REFERENCE_MATCH = .45
+GROUP_MARGIN = .04
 ROW = np.dtype([("id", "<i8"), ("photo", "<i8"), ("size", "<f4"), ("vector", "<f4", 128)])
 
 
@@ -64,24 +70,31 @@ def groups(payload: bytes) -> list[dict]:
     labels = np.full(len(rows), -1, dtype=np.int64)
     photos_per_group: dict[int, set[int]] = {}
 
-    # Each candidate must agree with a strong reference and come from a different photo.
-    # Small faces cannot start a group or expand its neighborhood.
+    # Keep the reference check and require two clear members to support a borderline match.
+    # Small faces still need a strong reference match and cannot support later assignments.
     for i in np.argsort(-rows["size"], kind="stable"):
         photo = int(rows["photo"][i])
-        seed = rows["size"][i] >= 40
-        threshold = .50 if seed else .60
+        seed = rows["size"][i] >= CLEAR_FACE_SIZE
+        threshold = CLEAR_MATCH if seed else SMALL_MATCH
         candidates: dict[int, float] = {}
+        support: Counter[int] = Counter()
+        supported: dict[int, float] = {}
         for similarity, j in zip(distances[i], neighbors[i]):
             if similarity < threshold:
                 break
             label = labels[j] if j >= 0 else -1
-            if label < 0 or rows["size"][j] < 40 or photo in photos_per_group[label]:
+            if label < 0 or rows["size"][j] < CLEAR_FACE_SIZE or photo in photos_per_group[label]:
                 continue
             reference_similarity = float(np.dot(vectors[i], vectors[label]))
             if reference_similarity >= threshold:
                 candidates[label] = reference_similarity
+            elif seed and reference_similarity >= SUPPORTED_REFERENCE_MATCH:
+                support[label] += 1
+                if support[label] == 2:
+                    supported[label] = reference_similarity
+        candidates = candidates or supported
         ranked = sorted(candidates, key=candidates.get, reverse=True)
-        if ranked and (len(ranked) == 1 or candidates[ranked[0]] - candidates[ranked[1]] >= .04):
+        if ranked and (len(ranked) == 1 or candidates[ranked[0]] - candidates[ranked[1]] >= GROUP_MARGIN):
             labels[i] = ranked[0]
             photos_per_group[ranked[0]].add(photo)
         elif seed:
