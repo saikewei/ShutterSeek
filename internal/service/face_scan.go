@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 )
 
 const faceModel = "yunet-2023mar-sface-2021dec-1080-v1"
@@ -35,21 +34,21 @@ var (
 
 type FaceService struct {
 	db         *pgxpool.Pool
-	redis      *redis.Client
+	cache      *Cache
 	thumbnails string
 	worker     string
 	client     *http.Client
 	cropSlots  chan struct{}
 }
 
-func NewFaceService(db *pgxpool.Pool, cache *redis.Client, thumbnails, worker string) *FaceService {
+func NewFaceService(db *pgxpool.Pool, cache *Cache, thumbnails, worker string) *FaceService {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &FaceService{db: db, redis: cache, thumbnails: thumbnails, worker: strings.TrimRight(worker, "/"), client: client, cropSlots: make(chan struct{}, 2)}
+	return &FaceService{db: db, cache: cache, thumbnails: thumbnails, worker: strings.TrimRight(worker, "/"), client: client, cropSlots: make(chan struct{}, 2)}
 }
 
 type FaceRun struct {
@@ -76,7 +75,7 @@ func readFaceRun(row pgx.Row) (*FaceRun, error) {
 func faceRunKey(id int64) string { return fmt.Sprintf("faces:run:%d:progress", id) }
 
 func (s *FaceService) publishProgress(ctx context.Context, id int64) {
-	if s.redis == nil {
+	if s.cache == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -85,9 +84,7 @@ func (s *FaceService) publishProgress(ctx context.Context, id int64) {
 	if err != nil {
 		return
 	}
-	if data, err := json.Marshal(run); err == nil {
-		_ = s.redis.Set(ctx, faceRunKey(id), data, time.Hour).Err()
-	}
+	s.cache.SetJSON(faceRunKey(id), run, time.Hour)
 }
 
 func (s *FaceService) Dashboard(ctx context.Context) (int, *FaceRun, bool, error) {
@@ -106,12 +103,9 @@ func (s *FaceService) Dashboard(ctx context.Context) (int, *FaceRun, bool, error
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if s.redis != nil && (status == "scanning" || status == "clustering") {
-		cacheCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
-		data, err := s.redis.Get(cacheCtx, faceRunKey(id)).Bytes()
-		cancel()
+	if status == "scanning" || status == "clustering" {
 		var cached FaceRun
-		if err == nil && json.Unmarshal(data, &cached) == nil && cached.ID == id && cached.Status == status && cached.Done == done {
+		if s.cache.GetJSON(faceRunKey(id), &cached) && cached.ID == id && cached.Status == status && cached.Done == done {
 			return total, &cached, s.Online(ctx), nil
 		}
 	}
