@@ -190,7 +190,9 @@ jobs:
           done
 
       - name: Log in to ACR
+        id: acr_login
         if: env.ACR_REGISTRY != ''
+        continue-on-error: true
         uses: docker/login-action@v3
         with:
           registry: ${{ env.ACR_REGISTRY }}
@@ -198,27 +200,35 @@ jobs:
           password: ${{ env.ACR_PASSWORD }}
 
       - name: Publish tested ACR images
-        if: env.ACR_REGISTRY != ''
-        timeout-minutes: 90
+        id: acr_publish
+        if: steps.acr_login.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
         run: |
-          set -eu
+          # Bound the whole mirror operation before the workflow's step timeout.
+          timeout --kill-after=10s 360 bash -eu <<'ACR_MIRROR'
           ACR_PREFIX="${ACR_REGISTRY}/${ACR_NAMESPACE}"
           push_with_retry() {
             ref="$1"
-            for attempt in 1 2 3; do
-              if timeout 900 docker push "$ref"; then return 0; fi
-              echo "Image push failed or timed out for $ref, attempt $attempt of 3" >&2
-              sleep 15
-            done
-            return 1
+            if timeout --foreground --kill-after=5s 120 docker push "$ref"; then
+              return
+            fi
+            echo "ACR image push failed or timed out, retrying once" >&2
+            sleep 5
+            timeout --foreground --kill-after=5s 120 docker push "$ref"
           }
-          # Revision tags keep all services on the same tested release.
+          # Use ACR for deployment only after every immutable release tag is mirrored.
           for image in shutterseek shutterseek-embedding shutterseek-agent shutterseek-qqbot shutterseek-faces; do
             for tag in "$DEPLOY_SHA" latest; do
               docker tag "$GHCR_PREFIX/$image:$DEPLOY_SHA" "$ACR_PREFIX/$image:$tag"
               push_with_retry "$ACR_PREFIX/$image:$tag"
             done
           done
+          ACR_MIRROR
+
+      - name: Report ACR mirror fallback
+        if: env.ACR_REGISTRY != '' && steps.acr_publish.outcome != 'success'
+        run: echo '::warning::ACR mirror unavailable. Deploying the tested images from GHCR.'
 
       - name: Connect Tailscale
         uses: tailscale/github-action@v2
@@ -238,18 +248,21 @@ jobs:
 
       - name: Deploy and verify all enabled services
         uses: appleboy/ssh-action@v1
+        env:
+          DEPLOY_FROM_ACR: ${{ steps.acr_publish.outcome == 'success' }}
         with:
           host: ${{ secrets.NAS_HOST }}
           username: ${{ secrets.NAS_USER }}
           key: ${{ secrets.NAS_SSH_KEY }}
-          envs: ACR_REGISTRY,ACR_NAMESPACE,ACR_USERNAME,ACR_PASSWORD,GHCR_PREFIX,DEPLOY_SHA
+          envs: DEPLOY_FROM_ACR,ACR_REGISTRY,ACR_NAMESPACE,ACR_USERNAME,ACR_PASSWORD,GHCR_PREFIX,DEPLOY_SHA
           command_timeout: 60m
           script: |
             set -eu
-            if [ -n "$ACR_REGISTRY" ]; then
+            if [ "$DEPLOY_FROM_ACR" = true ]; then
               printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
               export IMAGE_REGISTRY="$ACR_REGISTRY/$ACR_NAMESPACE"
             else
+              echo "Deploying the tested revision from GHCR"
               export IMAGE_REGISTRY="$GHCR_PREFIX"
             fi
             sh "/volume1/docker/ShutterSeek/tmp/releases/$DEPLOY_SHA/scripts/deploy.sh"
