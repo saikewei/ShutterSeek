@@ -2,13 +2,52 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 )
+
+func TestReplyClosesWithinStepBudget(t *testing.T) {
+	search := &stubSearchTool{}
+	llm := &scriptChatModel{fn: func(step int, msgs []*schema.Message) (*schema.Message, error) {
+		call := schema.ToolCall{ID: fmt.Sprint(step), Type: "function", Function: schema.FunctionCall{Name: "search_photos", Arguments: `{"query":"中短发女生"}`}}
+		if step < 8 {
+			return schema.AssistantMessage("", []schema.ToolCall{call}), nil
+		}
+		if step > 8 || !strings.Contains(msgs[0].Content, "直接提交最终 JSON") || !candidateIDs(msgs)[102] {
+			t.Fatalf("final call %d lacked closing instruction or search results", step)
+		}
+		// Simulate a provider that still returns a tool call when asked to stop.
+		return schema.AssistantMessage(`{"kind":"photos","reply":"这张最符合。","photo_ids":[102]}`, []schema.ToolCall{call}), nil
+	}}
+	pa, err := NewPhotoAgent(context.Background(), llm, []tool.BaseTool{search}, 2, 16, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := pa.Chat(context.Background(), ChatRequest{UserMessage: "没那么短头发的女生照片"})
+	if err != nil || !slices.Equal(resp.PhotoIDs, []int64{102}) || search.calls != 7 || !slices.Equal(llm.finalOnly, []bool{false, false, false, false, false, false, false, true}) {
+		t.Fatalf("response=%+v err=%v searches=%d finalOnly=%v", resp, err, search.calls, llm.finalOnly)
+	}
+}
+
+func TestReplySkipsCorrectionWhenNoStepsRemain(t *testing.T) {
+	llm := &scriptChatModel{fn: func(_ int, _ []*schema.Message) (*schema.Message, error) {
+		return schema.AssistantMessage("没有合适的照片", nil), nil
+	}}
+	pa, err := NewPhotoAgent(context.Background(), llm, []tool.BaseTool{&stubSearchTool{}}, 2, 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := pa.Chat(context.Background(), ChatRequest{UserMessage: "找两张合影"})
+	if err != nil || !resp.SkipHistory || resp.Reply != guardFallbackReply || !slices.Equal(llm.finalOnly, []bool{true}) {
+		t.Fatalf("response=%+v err=%v finalOnly=%v", resp, err, llm.finalOnly)
+	}
+}
 
 func TestIncompletePhotoReplyKeepsToolResultsForCorrection(t *testing.T) {
 	llm := &scriptChatModel{fn: func(step int, msgs []*schema.Message) (*schema.Message, error) {
@@ -33,7 +72,7 @@ func TestIncompletePhotoReplyKeepsToolResultsForCorrection(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := pa.Chat(context.Background(), ChatRequest{UserMessage: "有没有情侣的合影"})
-	if err != nil || resp.SkipHistory || !slices.Equal(resp.PhotoIDs, []int64{102, 101}) || resp.Reply != "这里有两张合影。" {
+	if err != nil || resp.SkipHistory || !slices.Equal(resp.PhotoIDs, []int64{102, 101}) || resp.Reply != "这里有两张合影。" || !slices.Equal(llm.finalOnly, []bool{false, false, true}) {
 		t.Fatalf("response=%+v err=%v", resp, err)
 	}
 }

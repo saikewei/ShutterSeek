@@ -19,6 +19,7 @@ import (
 type stubSearchTool struct {
 	seenScope string
 	seenArgs  string
+	calls     int
 }
 
 func (s *stubSearchTool) Info(context.Context) (*schema.ToolInfo, error) {
@@ -31,6 +32,7 @@ func (s *stubSearchTool) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (s *stubSearchTool) InvokableRun(ctx context.Context, args string, _ ...tool.Option) (string, error) {
+	s.calls++
 	s.seenScope = mcpbridge.ScopeFromContext(ctx)
 	s.seenArgs = args
 	return `{"items":[{"id":101,"taken_at":"2020-07-18T18:00:00"},{"id":102},{"id":103}],"total":3}`, nil
@@ -131,12 +133,15 @@ func TestPhotoAgent_ReActLoopScopeAndCap(t *testing.T) {
 type scriptChatModel struct {
 	step       int
 	seenInputs [][]*schema.Message
+	finalOnly  []bool
 	fn         func(step int, input []*schema.Message) (*schema.Message, error)
 }
 
-func (m *scriptChatModel) Generate(_ context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+func (m *scriptChatModel) Generate(_ context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	m.step++
 	m.seenInputs = append(m.seenInputs, input)
+	choice := model.GetCommonOptions(nil, opts...).ToolChoice
+	m.finalOnly = append(m.finalOnly, choice != nil && *choice == schema.ToolChoiceForbidden)
 	return m.fn(m.step, input)
 }
 

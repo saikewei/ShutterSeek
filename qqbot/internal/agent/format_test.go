@@ -73,4 +73,9 @@ func TestBuildSystemPrompt_PlainTextAndCountRules(t *testing.T) {
 	if !strings.Contains(ovPrompt, "日期=2026-12-03 年=2026 上限=4") {
 		t.Fatalf("unexpected override prompt: %q", ovPrompt)
 	}
+	for _, want := range []string{"没那么短", "及颈或齐肩", "search_photos 的 query", "inspect_photos 的 criteria"} {
+		if !strings.Contains(ovPrompt, want) {
+			t.Fatalf("custom prompt missing follow-up rule %q", want)
+		}
+	}
 }

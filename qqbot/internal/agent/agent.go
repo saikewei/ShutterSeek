@@ -77,6 +77,7 @@ func WithPrompts(loader *prompts.Loader) PhotoAgentOption {
 type PhotoAgent struct {
 	reactAgent *react.Agent
 	maxPhotos  int
+	maxSteps   int
 	timeout    time.Duration
 	hasVision  bool
 	traceSink  TraceSink
@@ -136,7 +137,7 @@ func NewPhotoAgent(
 	}
 
 	ra, err := react.NewAgent(ctx, &react.AgentConfig{
-		ToolCallingModel: chatModel,
+		ToolCallingModel: budgetedChatModel{chatModel},
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: allTools,
 		},
@@ -150,6 +151,7 @@ func NewPhotoAgent(
 	return &PhotoAgent{
 		reactAgent: ra,
 		maxPhotos:  maxPhotos,
+		maxSteps:   maxSteps,
 		timeout:    timeout,
 		hasVision:  hasVision,
 		traceSink:  cfg.traceSink,
@@ -174,7 +176,7 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	}
 	reqCtx = mcpbridge.WithScope(reqCtx, scope)
 
-	turn := &replyTurn{}
+	turn := &replyTurn{maxSteps: a.maxSteps}
 	reqCtx = context.WithValue(reqCtx, replyTurnKey{}, turn)
 
 	msgs := []*schema.Message{
@@ -202,15 +204,17 @@ func (a *PhotoAgent) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 		}
 
 		tracer.logf("[agent %s] invalid reply attempt=%d error=%v", tracer.id, attempt+1, err)
-		if attempt == 0 {
-			msgs = append([]*schema.Message(nil), turn.messages...)
-			if out != nil {
-				msgs = append(msgs, out)
-			}
-			msgs = append(msgs, schema.UserMessage("系统校验提醒："+err.Error()+"。请根据上面的用户请求和本轮工具结果，按系统约定重新提交最终 JSON。需要时可继续检索。"))
+		if attempt > 0 || turn.stepsUsed >= turn.maxSteps {
+			break
 		}
+		turn.correcting = true
+		msgs = append([]*schema.Message(nil), turn.messages...)
+		if out != nil && strings.TrimSpace(out.Content) != "" {
+			msgs = append(msgs, out)
+		}
+		msgs = append(msgs, schema.UserMessage("系统校验提醒："+err.Error()+"。请根据上面的用户请求和本轮工具结果，按系统约定重新提交最终 JSON。"))
 	}
-	tracer.logDone(nil, guardFallbackReply, fmt.Errorf("invalid final reply after correction"))
+	tracer.logDone(nil, guardFallbackReply, fmt.Errorf("invalid final reply within step budget"))
 	return ChatResponse{Reply: guardFallbackReply, SkipHistory: true}, nil
 }
 
@@ -226,7 +230,7 @@ func formatUserPromptWithHistory(history []state.Turn, currentMsg string) string
 	}
 
 	var b strings.Builder
-	b.WriteString("以下是本会话近期对话记录（仅用于理解“换一批/再看看”等指代上下文；每轮新的找图请求都必须重新调用工具检索并用结构化结果选图，严禁直接模仿历史回复编造照片）：\n")
+	b.WriteString("以下是本会话近期对话记录（用于理解当前消息的指代、比较基准和沿用条件；每轮新的找图请求都必须重新调用工具检索并用结构化结果选图，严禁直接模仿历史回复编造照片）：\n")
 	for _, t := range turns {
 		if u := strings.TrimSpace(t.User); u != "" {
 			b.WriteString(fmt.Sprintf("- 用户：%s\n", u))
@@ -313,6 +317,11 @@ func (a *PhotoAgent) buildSystemPrompt(scope string, seenIDs []int64) string {
 		}
 		b.WriteString(fmt.Sprintf("\n本会话近期已发过的 photo_id：[%s]。当用户说“换一批/再来几张/不要这几张”时，请把这些 ID 放进 search_photos 的 exclude_ids。", strings.Join(strs, ", ")))
 	}
+	b.WriteString(`
+处理找图追问时，根据最近一轮的有效条件理解当前修改。以用户的新要求为准，保留用户没有修改的主体、时间和场景。
+先确定比较基准和变化方向，再把修改写成正向的画面特征。用于 search_photos 的 query，复核时也写进 inspect_photos 的 criteria，改写关键词后仍沿用相同条件。
+例如前面在找齐耳短发女生，用户说「没那么短」或「再长一点」，就找及颈或齐肩的中短发女生，复核也以稍长为准，避免继续往齐耳短发或更短的方向搜。无法判断比较基准时，先用一句话询问。已有足够的合适候选时，直接提交最终选图。
+`)
 	b.WriteString(replyProtocol)
 	return b.String()
 }
