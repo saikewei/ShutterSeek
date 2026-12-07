@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
+	"github.com/cloudwego/eino/components"
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -20,16 +23,64 @@ const replyProtocol = `
 type replyTurnKey struct{}
 
 type replyTurn struct {
-	messages []*schema.Message
+	messages   []*schema.Message
+	maxSteps   int
+	stepsUsed  int
+	correcting bool
 }
 
 // ReAct calls this serially before each main model step. The last input includes
 // all completed tool calls in this turn, even when the model ends with free text.
 func captureTurnMessages(ctx context.Context, input []*schema.Message) []*schema.Message {
 	if turn, ok := ctx.Value(replyTurnKey{}).(*replyTurn); ok {
-		turn.messages = append([]*schema.Message(nil), input...)
+		turn.messages = slices.Clone(input)
+		if turn.stepsUsed > 0 && !turn.correcting {
+			// ReAct executes one tools node per batch between two model calls.
+			turn.stepsUsed++
+		}
+		turn.stepsUsed++
 	}
 	return input
+}
+
+type budgetedChatModel struct{ model.ToolCallingChatModel }
+
+func (m budgetedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	bound, err := m.ToolCallingChatModel.WithTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	return budgetedChatModel{bound}, nil
+}
+
+func (m budgetedChatModel) IsCallbacksEnabled() bool {
+	return components.IsCallbacksEnabled(m.ToolCallingChatModel)
+}
+
+func (m budgetedChatModel) GetType() string {
+	name, _ := components.GetType(m.ToolCallingChatModel)
+	return name
+}
+
+func (m budgetedChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	turn, ok := ctx.Value(replyTurnKey{}).(*replyTurn)
+	if !ok || (!turn.correcting && turn.maxSteps-turn.stepsUsed >= 2) {
+		return m.ToolCallingChatModel.Generate(ctx, input, opts...)
+	}
+
+	// Closing a tool round would cost one tool step and another model step.
+	// Keep the existing tool messages, then ask for the final reply with tool choice disabled.
+	input = slices.Clone(input)
+	input[0] = schema.SystemMessage(input[0].Content + "\n现在请根据本轮已有结果直接提交最终 JSON。优先选择符合用户当前条件的照片，证据不足时说明限制或请求澄清。不要继续调用工具。")
+	finalOpts := append(slices.Clone(opts), model.WithToolChoice(schema.ToolChoiceForbidden))
+	out, err := m.ToolCallingChatModel.Generate(ctx, input, finalOpts...)
+	if out != nil && len(out.ToolCalls) > 0 {
+		// Enforce the cutoff even if the provider ignores tool_choice=none.
+		final := *out
+		final.ToolCalls = nil
+		out = &final
+	}
+	return out, err
 }
 
 func candidateIDs(messages []*schema.Message) map[int64]bool {
